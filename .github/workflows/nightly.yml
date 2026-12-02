@@ -1,9 +1,9 @@
 name: Nightly Build
 
-# 每天北京时间 00:00 (UTC 16:00) 自动构建 dev 分支
+# 每天北京时间 06:15 (前一天 UTC 22:15) 自动构建 dev 分支；避开整点，GitHub 整点定时任务最容易延迟或被丢弃
 on:
   schedule:
-    - cron: '0 16 * * *'
+    - cron: '15 22 * * *'
   workflow_dispatch:
     inputs:
       ref:
