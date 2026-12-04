@@ -1,0 +1,150 @@
+name: Sign Windows Natives
+
+# 只为 aoe-desktop 自编译的 Windows 原生文件签名一次，产物放回 aoe-desktop 的 build/signed-natives/win32-x64。
+# 发版打包按输入特征复用这些已签名副本；依赖、Electron、fb 源码或 FFmpeg 配方变化后才需要重跑。
+on:
+  workflow_dispatch:
+    inputs:
+      repo_ref:
+        description: 'aoe-desktop commit SHA or ref to build from'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  sign:
+    name: Sign Windows natives (x64)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.SOURCE_REPO }}
+          ref: ${{ inputs.repo_ref }}
+          token: ${{ secrets.SOURCE_REPO_PAT }}
+
+      - name: Require signed natives tooling
+        shell: bash
+        run: |
+          test -f scripts/packaging/windowsSignedNatives.cjs || {
+            echo "::error::repo_ref 不包含 scripts/packaging/windowsSignedNatives.cjs"
+            exit 1
+          }
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      # postinstall 会按 Electron 版本重编 better-sqlite3，与发版打包得到同一 ABI 的产物。
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile --prefer-offline --side-effects-cache=false
+
+      - name: Setup FFmpeg build toolchain
+        uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            diffutils
+            make
+            tar
+            xz
+          pacboy: toolchain:p
+          path-type: inherit
+
+      - name: Checkout release tooling
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: release-tooling
+          sparse-checkout: .github/scripts
+
+      - name: Seed bundled tool sources
+        shell: msys2 {0}
+        env:
+          SOURCE_REPO: ${{ vars.SOURCE_REPO }}
+          SOURCE_REPO_TOKEN: ${{ secrets.SOURCE_REPO_PAT }}
+        run: node release-tooling/.github/scripts/seed-bundled-tool-sources.cjs
+
+      - name: Resolve Windows FFmpeg cache key
+        id: windows_ffmpeg_key
+        shell: msys2 {0}
+        run: node release-tooling/.github/scripts/windows-ffmpeg-cache.cjs key
+        env:
+          TARGET_PLATFORM: win32
+          TARGET_ARCH: x64
+          FFMPEG_BUNDLE_SOURCE_DIR: ${{ runner.temp }}\floatboat-ffmpeg-x64
+
+      - name: Restore Windows FFmpeg cache
+        id: windows_ffmpeg_restore
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: ${{ runner.temp }}\floatboat-ffmpeg-x64
+          key: ${{ steps.windows_ffmpeg_key.outputs.key }}
+
+      - name: Inspect Windows FFmpeg cache
+        id: windows_ffmpeg_inspect
+        shell: msys2 {0}
+        run: node release-tooling/.github/scripts/windows-ffmpeg-cache.cjs inspect
+        env:
+          FFMPEG_CACHE_METADATA: ${{ steps.windows_ffmpeg_key.outputs.metadata }}
+          FFMPEG_BUNDLE_SOURCE_DIR: ${{ runner.temp }}\floatboat-ffmpeg-x64
+
+      - name: Build bundled FFmpeg (Windows x64)
+        if: steps.windows_ffmpeg_inspect.outputs.valid != 'true'
+        shell: msys2 {0}
+        run: node scripts/build-windows-ffmpeg.mjs
+        env:
+          TARGET_PLATFORM: win32
+          TARGET_ARCH: x64
+          FFMPEG_BUNDLE_SOURCE_DIR: ${{ runner.temp }}\floatboat-ffmpeg-x64
+
+      - name: Verify Windows FFmpeg build
+        shell: msys2 {0}
+        run: node release-tooling/.github/scripts/windows-ffmpeg-cache.cjs seal
+        env:
+          FFMPEG_CACHE_METADATA: ${{ steps.windows_ffmpeg_key.outputs.metadata }}
+          FFMPEG_BUNDLE_SOURCE_DIR: ${{ runner.temp }}\floatboat-ffmpeg-x64
+
+      - name: Stage bundled FFmpeg
+        shell: bash
+        run: node scripts/bundle-ffmpeg.mjs
+        env:
+          FFMPEG_BUNDLE_SOURCE_DIR: ${{ runner.temp }}\floatboat-ffmpeg-x64
+
+      - name: Remove release tooling
+        shell: bash
+        run: rm -rf release-tooling
+
+      - name: Build and sign natives
+        shell: bash
+        env:
+          SIGNTOOL_ACCESS_KEY: ${{ secrets.ACCESS_KEY }}
+          SIGNTOOL_ACCESS_SECRET: ${{ secrets.ACCESS_SECRET }}
+          SIGNTOOL_CERT_CODE: ${{ secrets.CERT_CODE }}
+        run: node scripts/packaging/windowsSignedNatives.cjs export --out signed-natives --arch x64
+
+      - name: Verify Authenticode signatures
+        shell: pwsh
+        run: |
+          $files = Get-ChildItem signed-natives -File | Where-Object { $_.Extension -in '.node', '.exe' }
+          if ($files.Count -ne 6) { Write-Error "Expected 6 signed files, found $($files.Count)"; exit 1 }
+          foreach ($file in $files) {
+            $signature = Get-AuthenticodeSignature $file.FullName
+            if ($signature.Status -ne 'Valid') { Write-Error "$($file.Name): $($signature.Status)"; exit 1 }
+            Write-Host "$($file.Name): $($signature.SignerCertificate.Subject)"
+          }
+
+      - name: Upload signed natives
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-signed-natives-x64
+          path: signed-natives/
+          if-no-files-found: error
