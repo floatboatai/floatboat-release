@@ -1,0 +1,267 @@
+# ABOUTME: 构建 Floatboat 引导安装器（Windows NSIS、mac 签名公证），按渠道码批量生成聚合站渠道包，可选发布到 release.aoe.chat。
+# 引导安装器只负责从 CDN 拉最新客户端，本身很少变动，所以不随每次客户端发版跑，按需手动触发。
+name: Bootstrap Installers
+
+run-name: ${{ format('Bootstrap Installers · {0} · {1}', inputs.repo_ref, inputs.channels != '' && inputs.channels || 'official only') }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo_ref:
+        description: 'aoe-desktop 的分支、tag 或 SHA'
+        required: true
+        default: 'dev'
+        type: string
+      channels:
+        description: '渠道码，逗号或空格分隔（须先登记在归因服务 distribution_channels 表），留空只构建官网包'
+        required: false
+        default: ''
+        type: string
+      platforms:
+        description: '构建哪些平台'
+        required: false
+        default: 'windows,macos'
+        type: choice
+        options:
+          - 'windows,macos'
+          - 'windows'
+          - 'macos'
+      publish_channels:
+        description: '把渠道包上传到 release.aoe.chat/installer/channels/<渠道码>/（官网包只出 artifact，不自动替换线上）'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bootstrap-installers-${{ inputs.repo_ref }}
+  cancel-in-progress: false
+
+jobs:
+  prepare:
+    name: Prepare
+    runs-on: ubuntu-latest
+    outputs:
+      source_sha: ${{ steps.resolve.outputs.source_sha }}
+      channels_json: ${{ steps.channels.outputs.channels_json }}
+      mac_targets_json: ${{ steps.channels.outputs.mac_targets_json }}
+    steps:
+      - name: Parse channel codes
+        id: channels
+        env:
+          RAW_CHANNELS: ${{ inputs.channels }}
+        run: |
+          set -euo pipefail
+          channels=()
+          for code in $(printf '%s' "$RAW_CHANNELS" | tr ',' ' '); do
+            if ! [[ "$code" =~ ^[a-z0-9_-]{1,64}$ ]]; then
+              echo "::error::渠道码只能包含小写字母、数字、_、-，最长 64 位: $code"
+              exit 1
+            fi
+            channels+=("$code")
+          done
+          channels_json=$(printf '%s\n' ${channels[@]+"${channels[@]}"} | jq -R 'select(length > 0)' | jq -cs 'unique')
+          # mac 每个渠道都要单独签名公证；空字符串代表官网包
+          mac_targets_json=$(jq -c '[""] + .' <<<"$channels_json")
+          echo "channels_json=$channels_json" >> "$GITHUB_OUTPUT"
+          echo "mac_targets_json=$mac_targets_json" >> "$GITHUB_OUTPUT"
+          echo "渠道：$channels_json"
+
+      - name: Resolve source SHA
+        id: resolve
+        env:
+          GH_TOKEN: ${{ secrets.SOURCE_REPO_PAT }}
+          SOURCE_REPO: ${{ vars.SOURCE_REPO }}
+          REPO_REF: ${{ inputs.repo_ref }}
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/${SOURCE_REPO}/commits/${REPO_REF}" --jq '.sha')
+          echo "source_sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "源码：${SOURCE_REPO}@${sha}"
+
+  build-windows:
+    name: Windows bootstrap installer
+    needs: prepare
+    if: contains(inputs.platforms, 'windows')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout source repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.SOURCE_REPO }}
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          token: ${{ secrets.SOURCE_REPO_PAT }}
+          sparse-checkout: |
+            floatboat-installer/win
+            scripts/packaging
+
+      - name: Install NSIS
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq nsis
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build official installer
+        working-directory: floatboat-installer/win
+        env:
+          LC_ALL: C.UTF-8
+          LANG: C.UTF-8
+        run: |
+          set -euo pipefail
+          mkdir -p "$GITHUB_WORKSPACE/out"
+          # 脚本是 UTF-8（带 BOM），非 Windows 的 makensis 需要显式指定输入编码
+          makensis -INPUTCHARSET UTF8 -V2 \
+            "-DOUT_FILE=$GITHUB_WORKSPACE/out/Floatboat-Installer.exe" \
+            "-DINSTALLER_DEBUG_DEFAULT=0" \
+            bootstrap-installer.nsi
+          ls -l "$GITHUB_WORKSPACE/out"
+
+      - name: Stamp channel installers
+        if: needs.prepare.outputs.channels_json != '[]'
+        env:
+          CHANNELS_JSON: ${{ needs.prepare.outputs.channels_json }}
+        run: |
+          set -euo pipefail
+          args=()
+          for code in $(jq -r '.[]' <<<"$CHANNELS_JSON"); do args+=(--channel "$code"); done
+          node scripts/packaging/stamp-channel-installer.mjs --input out/Floatboat-Installer.exe --out-dir out/channels "${args[@]}"
+          for code in $(jq -r '.[]' <<<"$CHANNELS_JSON"); do
+            tail_text=$(tail -c 128 "out/channels/Floatboat-Installer-${code}.exe" | tr -d '\000')
+            [[ "$tail_text" == *"FLOATBOAT_CHANNEL_V1:${code}"* ]] || { echo "::error::渠道码未写入 ${code}"; exit 1; }
+          done
+
+      - name: Checksums
+        run: |
+          set -euo pipefail
+          cd out && find . -name '*.exe' -print0 | sort -z | xargs -0 sha256sum | tee SHA256SUMS-windows.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bootstrap-installers-windows
+          path: out/
+          if-no-files-found: error
+
+  build-macos:
+    name: macOS bootstrap installer ${{ matrix.channel != '' && matrix.channel || '(official)' }}
+    needs: prepare
+    if: contains(inputs.platforms, 'macos')
+    runs-on: macos-26
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: ${{ fromJSON(needs.prepare.outputs.mac_targets_json) }}
+    steps:
+      - name: Checkout source repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.SOURCE_REPO }}
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          token: ${{ secrets.SOURCE_REPO_PAT }}
+          sparse-checkout: |
+            floatboat-installer/mac
+            scripts
+
+      - name: Import Code Signing Certificate
+        uses: apple-actions/import-codesign-certs@v2
+        with:
+          p12-file-base64: ${{ secrets.APPLE_CERTIFICATE }}
+          p12-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+
+      - name: Build, sign and notarize
+        env:
+          APPLE_IDENTITY: ${{ secrets.APPLE_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          CHANNEL: ${{ matrix.channel }}
+        run: |
+          set -euo pipefail
+          # build-mac-installer.sh 从 floatboat-installer/mac/.env 读签名配置；只存在于本次 runner，不进 artifact
+          env_file=floatboat-installer/mac/.env
+          umask 077
+          {
+            printf 'APPLE_IDENTITY=%q\n' "$APPLE_IDENTITY"
+            printf 'APPLE_ID=%q\n' "$APPLE_ID"
+            printf 'APPLE_APP_SPECIFIC_PASSWORD=%q\n' "$APPLE_APP_SPECIFIC_PASSWORD"
+            printf 'APPLE_TEAM_ID=%q\n' "$APPLE_TEAM_ID"
+          } > "$env_file"
+          chmod +x scripts/build-mac-installer.sh
+          if [ -n "$CHANNEL" ]; then
+            ./scripts/build-mac-installer.sh --channel "$CHANNEL"
+          else
+            ./scripts/build-mac-installer.sh
+          fi
+          rm -f "$env_file"
+
+      - name: Verify package
+        env:
+          CHANNEL: ${{ matrix.channel }}
+        run: |
+          set -euo pipefail
+          app="floatboat-installer/mac/build/Build/Products/Release/Floatboat Installer.app"
+          lipo -info "$app/Contents/MacOS/"*
+          codesign --verify --deep --strict "$app"
+          spctl --assess --type execute -v "$app"
+          if [ -n "$CHANNEL" ]; then
+            got=$(/usr/libexec/PlistBuddy -c 'Print :FloatboatDistributionChannel' "$app/Contents/Info.plist")
+            [ "$got" = "$CHANNEL" ] || { echo "::error::Info.plist 渠道码是 '$got'，期望 '$CHANNEL'"; exit 1; }
+          fi
+          ls -l out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bootstrap-installers-macos${{ matrix.channel != '' && format('-{0}', matrix.channel) || '' }}
+          path: out/*.zip
+          if-no-files-found: error
+
+  publish-channels:
+    name: Publish channel installers
+    needs: [prepare, build-windows, build-macos]
+    if: >-
+      always() && inputs.publish_channels && needs.prepare.outputs.channels_json != '[]'
+      && needs.prepare.result == 'success'
+      && (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped')
+      && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped')
+    runs-on: ubuntu-latest
+    env:
+      RELEASE_BUCKET: aoe-desktop-releases
+      CLOUDFRONT_DISTRIBUTION_ID: EOFLQQ0A8KCX1
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: bootstrap-installers-*
+          path: artifacts
+          merge-multiple: true
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-1
+
+      - name: Upload to S3 and invalidate CDN
+        env:
+          CHANNELS_JSON: ${{ needs.prepare.outputs.channels_json }}
+        run: |
+          set -euo pipefail
+          paths=()
+          for code in $(jq -r '.[]' <<<"$CHANNELS_JSON"); do
+            for file in "artifacts/channels/Floatboat-Installer-${code}.exe" "artifacts/Floatboat-Installer-${code}.zip"; do
+              [ -f "$file" ] || continue
+              key="installer/channels/${code}/$(basename "$file")"
+              aws s3 cp "$file" "s3://${RELEASE_BUCKET}/${key}" --cache-control "no-cache" --only-show-errors
+              paths+=("/${key}")
+              echo "- https://release.aoe.chat/${key}" >> "$GITHUB_STEP_SUMMARY"
+            done
+          done
+          [ "${#paths[@]}" -gt 0 ] || { echo "::error::没有可发布的渠道包"; exit 1; }
+          aws cloudfront create-invalidation --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" --paths "${paths[@]}" >/dev/null
+          for path in "${paths[@]}"; do
+            code=$(curl -s -o /dev/null -w '%{http_code}' "https://release.aoe.chat${path}")
+            echo "${path} -> HTTP ${code}"
+            [ "$code" = "200" ] || { echo "::error::${path} 发布后访问不到（HTTP ${code}）"; exit 1; }
+          done
