@@ -140,3 +140,18 @@ UOS 包版本遵循四段规则：稳定来源 `X.Y.Z` 生成 `X.Y.Z.0`，RC 来
 该诊断使用 `uos-app-store-production` Environment：部署分支只允许 `main`，Environment Secrets 保存 `UOS_STORE_USERNAME` 与 `UOS_STORE_PASSWORD`，可按需配置 required reviewers。凭证不写入 workflow、仓库变量、安装包、日志或制品。临时浏览器会话在任务结束时清理；遇到 CAPTCHA、MFA、账号绑定或授权确认等人工交互时停止。失败只输出固定错误码与脱敏分类。
 
 `.github/scripts/uos-store-publisher.cjs` 等既有上传脚本保留作兼容与协议测试，`release.yml` 不再执行这些脚本。独立登录诊断沿用固定版本的 `.github/scripts/uos-browser-runtime`，在注入凭证前安装依赖和 Chromium；离线浏览器回归通过 `UOS_BROWSER_OFFLINE_TEST=true` 运行 `uniontech-browser-authenticator.integration.test.cjs`，只使用假页面和假凭证，不访问真实统信账号。
+
+## 引导安装器与聚合站渠道包
+
+`bootstrap-installers.yml`（手动触发）构建 Windows、mac 的引导安装器，并按渠道码批量生成聚合站渠道包。引导安装器运行时从 CDN 拉最新客户端，本身很少变动，所以不随客户端发版跑；只有 `floatboat-installer/` 改动后或新增渠道时才需要触发。
+
+- `repo_ref`：aoe-desktop 的分支、tag 或 SHA。
+- `channels`：渠道码，逗号或空格分隔，须先登记在归因服务的 `distribution_channels` 表。留空只构建官网包。
+- Windows 在 Linux 上用 `makensis` 编译，渠道包由 `scripts/packaging/stamp-channel-installer.mjs` 在 exe 末尾追加渠道码，不重新编译。
+- mac 每个渠道单独构建、签名、公证（渠道码写进 `Info.plist`，改动会使签名失效），并校验签名、公证和渠道码。
+- `publish_channels=true` 时把渠道包上传到 `https://release.aoe.chat/installer/channels/<渠道码>/` 并刷新 CDN。官网安装器只作为 artifact 产出，不会自动替换线上文件。
+
+```bash
+gh workflow run bootstrap-installers.yml -R floatboatai/floatboat-release --ref main \
+  -f repo_ref=dev -f channels="agg_a,agg_b" -f publish_channels=true
+```
