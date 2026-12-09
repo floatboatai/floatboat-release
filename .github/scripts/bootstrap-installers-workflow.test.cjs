@@ -68,10 +68,15 @@ test('发布只上传渠道包，不覆盖官网安装器', () => {
   assert.doesNotMatch(step, /Floatboat-Installer\.(exe|zip)"/);
 });
 
-test('签名配置写在 runner 上用完即删，artifact 只收 zip', () => {
+test('签名配置写在 runner 上用完即删，artifact 只收 dmg 和 zip', () => {
   const build = readStep('Build, sign and notarize');
   assert.match(build, /rm -f "\$env_file"/);
-  assert.match(workflow, /path: out\/\*\.zip/);
+  assert.match(workflow, /path: \|\n            out\/\*\.dmg\n            out\/\*\.zip\n/);
+});
+
+test('mac 渠道包对外发布 dmg，并校验公证票据', () => {
+  assert.match(readStep('Upload to S3 and invalidate CDN'), /Floatboat-Installer-\$\{code\}\.dmg/);
+  assert.match(readStep('Verify package'), /stapler validate "\$dmg"/);
 });
 
 test('Windows 构建检出安装器图标所在的 resources 目录', () => {

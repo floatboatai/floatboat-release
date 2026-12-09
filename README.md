@@ -148,7 +148,7 @@ UOS 包版本遵循四段规则：稳定来源 `X.Y.Z` 生成 `X.Y.Z.0`，RC 来
 - `repo_ref`：aoe-desktop 的分支、tag 或 SHA。
 - `channels`：渠道码，逗号或空格分隔，须先登记在归因服务的 `distribution_channels` 表。留空只构建官网包。
 - Windows 在 Linux 上用 `makensis` 编译，渠道包由 `scripts/packaging/stamp-channel-installer.mjs` 在 exe 末尾追加渠道码，不重新编译。
-- mac 每个渠道单独构建、签名、公证（渠道码写进 `Info.plist`，改动会使签名失效），并校验签名、公证和渠道码。
+- mac 每个渠道单独构建、签名、公证（渠道码写进 `Info.plist`，改动会使签名失效），对外产物是签名、公证、钉章的 dmg，并校验签名、公证和渠道码。
 - `publish_channels=true` 时把渠道包上传到 `https://release.aoe.chat/installer/channels/<渠道码>/` 并刷新 CDN。官网安装器只作为 artifact 产出，不会自动替换线上文件。
 
 ```bash
