@@ -211,12 +211,19 @@ jobs:
             got=$(/usr/libexec/PlistBuddy -c 'Print :FloatboatDistributionChannel' "$app/Contents/Info.plist")
             [ "$got" = "$CHANNEL" ] || { echo "::error::Info.plist 渠道码是 '$got'，期望 '$CHANNEL'"; exit 1; }
           fi
+          # 对外分发的 dmg：签名、公证票据、Gatekeeper 都要过
+          dmg=$(ls out/*.dmg)
+          codesign --verify --strict "$dmg"
+          xcrun stapler validate "$dmg"
+          spctl --assess --type open --context context:primary-signature -v "$dmg"
           ls -l out/
 
       - uses: actions/upload-artifact@v4
         with:
           name: bootstrap-installers-macos${{ matrix.channel != '' && format('-{0}', matrix.channel) || '' }}
-          path: out/*.zip
+          path: |
+            out/*.dmg
+            out/*.zip
           if-no-files-found: error
 
   publish-channels:
@@ -252,7 +259,7 @@ jobs:
           set -euo pipefail
           paths=()
           for code in $(jq -r '.[]' <<<"$CHANNELS_JSON"); do
-            for file in "artifacts/channels/Floatboat-Installer-${code}.exe" "artifacts/Floatboat-Installer-${code}.zip"; do
+            for file in "artifacts/channels/Floatboat-Installer-${code}.exe" "artifacts/Floatboat-Installer-${code}.dmg"; do
               [ -f "$file" ] || continue
               key="installer/channels/${code}/$(basename "$file")"
               aws s3 cp "$file" "s3://${RELEASE_BUCKET}/${key}" --cache-control "no-cache" --only-show-errors
