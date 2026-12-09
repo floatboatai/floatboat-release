@@ -93,8 +93,10 @@ jobs:
           repository: ${{ vars.SOURCE_REPO }}
           ref: ${{ needs.prepare.outputs.source_sha }}
           token: ${{ secrets.SOURCE_REPO_PAT }}
+          # bootstrap-installer.nsi 引用 ../../resources/icon.ico 作为安装器图标
           sparse-checkout: |
             floatboat-installer/win
+            resources
             scripts/packaging
 
       - name: Install NSIS

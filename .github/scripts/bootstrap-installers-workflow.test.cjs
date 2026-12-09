@@ -73,3 +73,8 @@ test('签名配置写在 runner 上用完即删，artifact 只收 zip', () => {
   assert.match(build, /rm -f "\$env_file"/);
   assert.match(workflow, /path: out\/\*\.zip/);
 });
+
+test('Windows 构建检出安装器图标所在的 resources 目录', () => {
+  const job = workflow.slice(workflow.indexOf('  build-windows:'), workflow.indexOf('  build-macos:'));
+  assert.match(job, /sparse-checkout: \|[\s\S]*?\n            resources\n/);
+});
