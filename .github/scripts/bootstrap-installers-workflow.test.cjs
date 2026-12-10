@@ -64,22 +64,30 @@ test('不合法的渠道码直接失败', () => {
 
 test('发布只上传渠道包，不覆盖官网安装器', () => {
   const step = readStep('Upload to S3 and invalidate CDN');
-  assert.match(step, /installer\/channels\/\$\{code\}\//);
-  assert.doesNotMatch(step, /Floatboat-Installer\.(exe|zip)"/);
+  assert.match(step, /key="installer\/channels\/\$\{code\}\/\$\(basename "\$file"\)"/);
+  // 只上传 deliver/<渠道码>/ 下的渠道包，官网包（out/ 根目录）不在上传列表里
+  assert.doesNotMatch(step, /"artifacts\/Floatboat-Installer\.(exe|dmg|zip)"/);
+  assert.match(step, /"artifacts\/deliver\/\$\{code\}\/Floatboat-Installer\.exe"/);
 });
 
 test('签名配置写在 runner 上用完即删，artifact 只收 dmg 和 zip', () => {
   const build = readStep('Build, sign and notarize');
   assert.match(build, /rm -f "\$env_file"/);
-  assert.match(workflow, /path: \|\n            out\/\*\.dmg\n            out\/\*\.zip\n/);
+  assert.match(workflow, /path: \|\n            out\/\*\.dmg\n            out\/\*\.zip\n            out\/deliver\/\n/);
 });
 
 test('mac 渠道包对外发布 dmg，并校验公证票据', () => {
-  assert.match(readStep('Upload to S3 and invalidate CDN'), /Floatboat-Installer-\$\{code\}\.dmg/);
+  assert.match(readStep('Upload to S3 and invalidate CDN'), /deliver\/\$\{code\}\/Floatboat-Installer\.dmg/);
   assert.match(readStep('Verify package'), /stapler validate "\$dmg"/);
 });
 
 test('Windows 构建检出安装器图标所在的 resources 目录', () => {
   const job = workflow.slice(workflow.indexOf('  build-windows:'), workflow.indexOf('  build-macos:'));
   assert.match(job, /sparse-checkout: \|[\s\S]*?\n            resources\n/);
+});
+
+test('交付给渠道的文件不带渠道码后缀', () => {
+  assert.match(readStep('Stamp channel installers'), /out\/deliver\/\$\{code\}\/Floatboat-Installer\.exe/);
+  assert.match(readStep('Verify package'), /out\/deliver\/\$\{CHANNEL\}\/Floatboat-Installer\.dmg/);
+  assert.doesNotMatch(readStep('Upload to S3 and invalidate CDN'), /Floatboat-Installer-\$\{code\}/);
 });
