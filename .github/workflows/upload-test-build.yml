@@ -1,0 +1,76 @@
+name: Upload Test Build (one-off)
+
+# 一次性：把已构建好的 test 包（不重新打包）上传到 S3 internal/test/ 前缀。
+# 不触碰任何 updater feed 或 internal/channel.yml。
+on:
+  push:
+    branches: [test/macos-x64-test-build]
+    paths: [.github/workflows/upload-test-build.yml]
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  SOURCE_RUN_ID: "48471555409"
+  ARTIFACT_NAME: desktop-macos-x64-floatboat
+  VERSION: 0.7.3-test.4
+  RELEASE_BUCKET: aoe-desktop-releases
+  RELEASE_BASE_URL: https://release.aoe.chat
+  CLOUDFRONT_DISTRIBUTION_ID: EOFLQQ0A8KCX1
+
+jobs:
+  upload:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download built artifact from source run
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: artifacts
+          run-id: ${{ env.SOURCE_RUN_ID }}
+          github-token: ${{ github.token }}
+
+      - name: Check artifact contents
+        shell: bash
+        run: |
+          set -euo pipefail
+          ls -la artifacts
+          for f in "Floatboat-${VERSION}-x64.dmg" "Floatboat-${VERSION}-x64.zip"; do
+            test -s "artifacts/$f" || { echo "::error::missing $f"; exit 1; }
+          done
+          (cd artifacts && sha256sum Floatboat-*-x64.* | tee SHA256SUMS.txt)
+
+      - name: Configure AWS Credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-1
+
+      - name: Upload, invalidate and verify
+        shell: bash
+        run: |
+          set -euo pipefail
+          prefix="internal/test/${VERSION}"
+          upload() {
+            aws s3 cp "artifacts/$1" "s3://${RELEASE_BUCKET}/${prefix}/$1" --no-progress \
+              --checksum-algorithm SHA256 --content-type "$2" \
+              --cache-control public,max-age=31536000,immutable
+          }
+          upload "Floatboat-${VERSION}-x64.dmg" application/x-apple-diskimage
+          upload "Floatboat-${VERSION}-x64.zip" application/zip
+          upload SHA256SUMS.txt text/plain
+          id=$(aws cloudfront create-invalidation --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" \
+            --paths "/${prefix}/*" --query Invalidation.Id --output text)
+          aws cloudfront wait invalidation-completed --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" --id "$id" || \
+            echo "::warning::CloudFront waiter unavailable; CDN check below is authoritative"
+          for f in "Floatboat-${VERSION}-x64.dmg" "Floatboat-${VERSION}-x64.zip" SHA256SUMS.txt; do
+            local_size=$(stat -c %s "artifacts/$f")
+            s3_size=$(aws s3api head-object --bucket "$RELEASE_BUCKET" --key "${prefix}/$f" --query ContentLength --output text)
+            [ "$s3_size" = "$local_size" ] || { echo "::error::S3 size mismatch $f"; exit 1; }
+            url="${RELEASE_BASE_URL}/${prefix}/$f"
+            cdn_size=$(curl -fsSIL "$url" | tr -d '\r' | awk 'tolower($1)=="content-length:"{v=$2} END{print v}')
+            [ "$cdn_size" = "$local_size" ] || { echo "::error::CDN size mismatch $f ($cdn_size vs $local_size)"; exit 1; }
+            echo "✅ $url ($local_size bytes)"
+          done
