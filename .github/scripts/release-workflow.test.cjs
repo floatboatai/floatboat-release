@@ -259,18 +259,6 @@ test('Nightly 只构建 Floatboat macOS arm64 与 Windows x64 应用包', () => 
   assert.match(workflow, /build-macos-x64:[\s\S]*if: \$\{\{ false \}\}/);
 });
 
-test('测试版本只构建 macOS arm64 与 Windows x64，不构建 macOS x64', () => {
-  const workflow = fs.readFileSync(workflowPath, 'utf8');
-  const macX64Job = workflow.slice(workflow.indexOf('  build-macos-x64:'), workflow.indexOf('  build-windows:'));
-  const uploadJob = readNamedJob(workflow, 'upload');
-
-  assert.match(macX64Job, /if: [^\n]*needs\.prepare\.outputs\.is_test != 'true'/);
-  assert.match(uploadJob, /is_test == 'true' &&\s*needs\.prepare\.outputs\.package_set == 'app' &&\s*\(!contains\(inputs\.platforms, 'macos'\) \|\| needs\.build-macos-arm64\.result == 'success'\) &&/);
-  assert.doesNotMatch(uploadJob, /for mac_arch in arm64 x64/);
-  assert.match(uploadJob, /Floatboat macOS arm64 test DMG/);
-  assert.doesNotMatch(uploadJob, /macOS x64 test DMG/);
-});
-
 test('RC 强制 Floatboat app 范围，并允许 Linux 双包只产 Actions 制品', () => {
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   const scopeStep = readNamedStep(workflow, 'Resolve release scope');

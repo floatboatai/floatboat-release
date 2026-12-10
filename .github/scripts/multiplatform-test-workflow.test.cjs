@@ -142,11 +142,10 @@ function runStep(step, ctx, files = {}, setup) {
   }
 }
 
-function expectedFiles(selected, linuxPackage, artifactVersion = version, macArchs = ['arm64']) {
+function expectedFiles(selected, linuxPackage, artifactVersion = version) {
   const files = {};
   if (selected.includes('macos')) {
-    // test 版本默认只构建 macOS arm64；Intel x64 仅正式 stable 构建。
-    for (const arch of macArchs) {
+    for (const arch of ['arm64', 'x64']) {
       for (const extension of ['dmg', 'zip']) files[`out/make/Floatboat-${artifactVersion}-${arch}.${extension}`] = '';
     }
   }
@@ -324,8 +323,7 @@ test('所选 test 平台全部成功后才汇总，任一必需 job 失败或跳
       const selectedJobs = [];
       for (const job of buildJobs) {
         const enabled = condition(readJob(job), ctx);
-        const expected = job === 'build-macos-x64' ? false
-          : job === 'build-macos-arm64' ? selected.includes('macos')
+        const expected = job.startsWith('build-macos') ? selected.includes('macos')
           : job === 'build-windows' ? selected.includes('windows')
             : selected.includes('linux') && (job === 'build-linux' ? linuxPackage !== 'uos-floatboat' : linuxPackage !== 'deb');
         assert.equal(enabled, expected, `${selected}/${linuxPackage}/${job}`);
@@ -436,8 +434,8 @@ test('正式双变体、DeepSeek-only 和 RC 制品校验保留原有平台范�
     const selected = variant === 'all' ? 'macos,windows,linux' : 'macos,windows';
     const ctx = context({ version: '0.6.7', desktop_variant: variant, platforms: selected, linux_package: 'deb' });
     ctx.needs.prepare.outputs.is_test = 'false';
-    const floatboat = expectedFiles(selected, 'deb', '0.6.7', ['arm64', 'x64']);
-    const deepseek = Object.fromEntries(Object.entries(expectedFiles('macos,windows', 'deb', '0.6.7', ['arm64', 'x64']))
+    const floatboat = expectedFiles(selected, 'deb', '0.6.7');
+    const deepseek = Object.fromEntries(Object.entries(expectedFiles('macos,windows', 'deb', '0.6.7'))
       .map(([file, contents]) => [file.replace('Floatboat-', 'Floatboat-DeepSeek-Agent-'), contents]));
     const files = variant === 'all' ? { ...floatboat, ...deepseek } : variant === 'floatboat' ? floatboat : deepseek;
     const result = runStep(step, ctx, files);

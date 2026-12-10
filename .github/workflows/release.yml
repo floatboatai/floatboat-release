@@ -1029,9 +1029,9 @@ jobs:
   build-macos-x64:
     name: Build ${{ matrix.display_name }} macOS (x64)
     needs: prepare
-    # RC and test builds skip desktop macOS x64; official releases still build it on a native Intel runner.
+    # RC builds skip desktop macOS x64; official releases still build it on a native Intel runner.
     runs-on: macos-26-intel
-    if: inputs.notify_only == false && inputs.is_rc == false && needs.prepare.outputs.is_test != 'true' && needs.prepare.outputs.package_set != 'launcher' && contains(inputs.platforms, 'macos')
+    if: inputs.notify_only == false && inputs.is_rc == false && needs.prepare.outputs.package_set != 'launcher' && contains(inputs.platforms, 'macos')
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.desktop_matrix) }}
@@ -3086,7 +3086,10 @@ jobs:
         (
           needs.prepare.outputs.is_test == 'true' &&
           needs.prepare.outputs.package_set == 'app' &&
-          (!contains(inputs.platforms, 'macos') || needs.build-macos-arm64.result == 'success') &&
+          (!contains(inputs.platforms, 'macos') || (
+            needs.build-macos-arm64.result == 'success' &&
+            needs.build-macos-x64.result == 'success'
+          )) &&
           (!contains(inputs.platforms, 'windows') || needs.build-windows.result == 'success') &&
           (!contains(inputs.platforms, 'linux') || (
             (needs.prepare.outputs.linux_package == 'uos-floatboat' || needs.build-linux.result == 'success') &&
@@ -3254,11 +3257,12 @@ jobs:
             expected_deb=0
             expected_uos=0
             if [ "$MACOS_REQUESTED" = "true" ]; then
-              # Test builds only ship macOS arm64; Intel x64 is reserved for official stable releases.
-              require_file "out/make/Floatboat-${FLOATBOAT_VERSION}-arm64.dmg" "Floatboat macOS arm64 test DMG"
-              require_file "out/make/Floatboat-${FLOATBOAT_VERSION}-arm64.zip" "Floatboat macOS arm64 test updater ZIP"
-              expected_main=$((expected_main + 1))
-              expected_zip=1
+              for mac_arch in arm64 x64; do
+                require_file "out/make/Floatboat-${FLOATBOAT_VERSION}-${mac_arch}.dmg" "Floatboat macOS ${mac_arch} test DMG"
+                require_file "out/make/Floatboat-${FLOATBOAT_VERSION}-${mac_arch}.zip" "Floatboat macOS ${mac_arch} test updater ZIP"
+              done
+              expected_main=$((expected_main + 2))
+              expected_zip=2
             fi
             if [ "$WINDOWS_REQUESTED" = "true" ]; then
               require_file "out/make/Floatboat-Setup-${FLOATBOAT_VERSION}-x64.exe" "signed Floatboat Windows x64 test installer"
