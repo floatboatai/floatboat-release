@@ -133,6 +133,9 @@ jobs:
           for code in $(jq -r '.[]' <<<"$CHANNELS_JSON"); do
             tail_text=$(tail -c 128 "out/channels/Floatboat-Installer-${code}.exe" | tr -d '\000')
             [[ "$tail_text" == *"FLOATBOAT_CHANNEL_V1:${code}"* ]] || { echo "::error::渠道码未写入 ${code}"; exit 1; }
+            # 交给渠道的文件不带渠道码后缀：渠道码已写在包里，文件名对用户没有意义
+            mkdir -p "out/deliver/${code}"
+            cp "out/channels/Floatboat-Installer-${code}.exe" "out/deliver/${code}/Floatboat-Installer.exe"
           done
 
       - name: Checksums
@@ -216,7 +219,11 @@ jobs:
           codesign --verify --strict "$dmg"
           xcrun stapler validate "$dmg"
           spctl --assess --type open --context context:primary-signature -v "$dmg"
-          ls -l out/
+          if [ -n "$CHANNEL" ]; then
+            mkdir -p "out/deliver/${CHANNEL}"
+            cp "$dmg" "out/deliver/${CHANNEL}/Floatboat-Installer.dmg"
+          fi
+          ls -lR out/
 
       - uses: actions/upload-artifact@v4
         with:
@@ -224,6 +231,7 @@ jobs:
           path: |
             out/*.dmg
             out/*.zip
+            out/deliver/
           if-no-files-found: error
 
   publish-channels:
@@ -259,7 +267,7 @@ jobs:
           set -euo pipefail
           paths=()
           for code in $(jq -r '.[]' <<<"$CHANNELS_JSON"); do
-            for file in "artifacts/channels/Floatboat-Installer-${code}.exe" "artifacts/Floatboat-Installer-${code}.dmg"; do
+            for file in "artifacts/deliver/${code}/Floatboat-Installer.exe" "artifacts/deliver/${code}/Floatboat-Installer.dmg"; do
               [ -f "$file" ] || continue
               key="installer/channels/${code}/$(basename "$file")"
               aws s3 cp "$file" "s3://${RELEASE_BUCKET}/${key}" --cache-control "no-cache" --only-show-errors
