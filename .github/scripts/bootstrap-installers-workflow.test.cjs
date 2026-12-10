@@ -91,3 +91,10 @@ test('交付给渠道的文件不带渠道码后缀', () => {
   assert.match(readStep('Verify package'), /out\/deliver\/\$\{CHANNEL\}\/Floatboat-Installer\.dmg/);
   assert.doesNotMatch(readStep('Upload to S3 and invalidate CDN'), /Floatboat-Installer-\$\{code\}/);
 });
+
+test('umask 只作用在写签名配置的子 shell，并校验安装器文件权限', () => {
+  const build = readStep('Build, sign and notarize');
+  assert.match(build, /\(\n\s+umask 077/);
+  assert.doesNotMatch(build, /\n          umask 077/);
+  assert.match(readStep('Verify package'), /安装器文件权限过严/);
+});

@@ -186,13 +186,17 @@ jobs:
           set -euo pipefail
           # build-mac-installer.sh 从 floatboat-installer/mac/.env 读签名配置；只存在于本次 runner，不进 artifact
           env_file=floatboat-installer/mac/.env
-          umask 077
-          {
-            printf 'APPLE_IDENTITY=%q\n' "$APPLE_IDENTITY"
-            printf 'APPLE_ID=%q\n' "$APPLE_ID"
-            printf 'APPLE_APP_SPECIFIC_PASSWORD=%q\n' "$APPLE_APP_SPECIFIC_PASSWORD"
-            printf 'APPLE_TEAM_ID=%q\n' "$APPLE_TEAM_ID"
-          } > "$env_file"
+          # umask 只作用在这个子 shell：放在外面会让 xcodebuild 产出的 app 全变成 700/600，
+          # 别的机器上 Finder 报「应用程序无法打开」
+          (
+            umask 077
+            {
+              printf 'APPLE_IDENTITY=%q\n' "$APPLE_IDENTITY"
+              printf 'APPLE_ID=%q\n' "$APPLE_ID"
+              printf 'APPLE_APP_SPECIFIC_PASSWORD=%q\n' "$APPLE_APP_SPECIFIC_PASSWORD"
+              printf 'APPLE_TEAM_ID=%q\n' "$APPLE_TEAM_ID"
+            } > "$env_file"
+          )
           chmod +x scripts/build-mac-installer.sh
           if [ -n "$CHANNEL" ]; then
             ./scripts/build-mac-installer.sh --channel "$CHANNEL"
@@ -208,6 +212,9 @@ jobs:
           set -euo pipefail
           app="floatboat-installer/mac/build/Build/Products/Release/Floatboat Installer.app"
           lipo -info "$app/Contents/MacOS/"*
+          # 所有人都要能读、能执行，否则在别的机器上打不开
+          bad=$(find "$app" \( -type d -o -perm -u+x \) ! -perm -o+rx -print -o -type f ! -perm -o+r -print | head -5)
+          [ -z "$bad" ] || { echo "::error::安装器文件权限过严: $bad"; exit 1; }
           codesign --verify --deep --strict "$app"
           spctl --assess --type execute -v "$app"
           if [ -n "$CHANNEL" ]; then
