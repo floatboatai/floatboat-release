@@ -73,6 +73,11 @@ on:
         required: false
         default: false
         type: boolean
+      force_update:
+        description: "Force update: write minVersion=<this version> into stable updater metadata so older clients must upgrade"
+        required: false
+        default: false
+        type: boolean
       build_profile:
         description: "Build profile (test injects TEST_BUILD_ENV_FILE; internal-test injects LAN test .env)"
         required: false
@@ -164,8 +169,20 @@ jobs:
           INPUT_REPO_REF: ${{ inputs.repo_ref }}
           INPUT_PACKAGE_SET: ${{ inputs.package_set }}
           INPUT_NOTIFY_ONLY: ${{ inputs.notify_only }}
+          INPUT_FORCE_UPDATE: ${{ inputs.force_update }}
         run: |
           set -euo pipefail
+
+          # 强制更新只用于正式 stable app 发布：minVersion 写进根 feed 与 DeepSeek feed，RC/test/launcher 不接受。
+          if [ "${INPUT_FORCE_UPDATE:-false}" = "true" ]; then
+            if [ "$INPUT_IS_RC" != "false" ] || [ "$INPUT_BUILD_PROFILE" != "release" ] || [ "$INPUT_PACKAGE_SET" = "launcher" ] ||
+               [ "$INPUT_NOTIFY_ONLY" != "false" ] || [[ "$INPUT_VERSION" =~ -test\.[0-9]+$ ]] ||
+               ! [[ "$INPUT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo "::error::force_update requires an official stable X.Y.Z release with build_profile=release and an app package set"
+              exit 1
+            fi
+            echo "::notice::force_update: updater metadata will require minVersion=${INPUT_VERSION}"
+          fi
 
           # 按轨道解析一次，所有构建与分发步骤消费同一个包集合。
           case "$INPUT_LINUX_PACKAGE" in
@@ -3383,14 +3400,19 @@ jobs:
           DEEPSEEK_VERSION: ${{ needs.prepare.outputs.deepseek_version }}
           IS_RC: ${{ inputs.is_rc }}
           BUILD_PROFILE: ${{ inputs.build_profile }}
+          FORCE_UPDATE: ${{ inputs.force_update }}
         run: |
           set -euo pipefail
           chmod +x scripts/generate-latest-yml.sh
+          # 强制更新：每个变体的 minVersion 就是它本次发布的版本。
+          min_version_args() { extra=(); if [ "${FORCE_UPDATE:-false}" = "true" ]; then extra=(--min-version "$1"); fi; }
           if [ "$DESKTOP_VARIANT" != "deepseek-agent" ]; then
-            ./scripts/generate-latest-yml.sh --platform mac --release-version "$FLOATBOAT_VERSION"
+            min_version_args "$FLOATBOAT_VERSION"
+            ./scripts/generate-latest-yml.sh --platform mac --release-version "$FLOATBOAT_VERSION" ${extra[@]+"${extra[@]}"}
           fi
           if [ "$IS_RC" = "false" ] && [ "$BUILD_PROFILE" = "release" ]; then
-            ./scripts/generate-latest-yml.sh --platform mac --release-version "$DEEPSEEK_VERSION"
+            min_version_args "$DEEPSEEK_VERSION"
+            ./scripts/generate-latest-yml.sh --platform mac --release-version "$DEEPSEEK_VERSION" ${extra[@]+"${extra[@]}"}
           else
             echo "ℹ️ DeepSeek Agent RC/test metadata intentionally skipped; manual-download artifacts only."
           fi
@@ -3403,14 +3425,18 @@ jobs:
           DEEPSEEK_VERSION: ${{ needs.prepare.outputs.deepseek_version }}
           IS_RC: ${{ inputs.is_rc }}
           BUILD_PROFILE: ${{ inputs.build_profile }}
+          FORCE_UPDATE: ${{ inputs.force_update }}
         run: |
           set -euo pipefail
           chmod +x scripts/generate-latest-yml.sh
+          min_version_args() { extra=(); if [ "${FORCE_UPDATE:-false}" = "true" ]; then extra=(--min-version "$1"); fi; }
           if [ "$DESKTOP_VARIANT" != "deepseek-agent" ]; then
-            ./scripts/generate-latest-yml.sh --platform win "out/make/Floatboat-Setup-${FLOATBOAT_VERSION}-x64.exe"
+            min_version_args "$FLOATBOAT_VERSION"
+            ./scripts/generate-latest-yml.sh --platform win "out/make/Floatboat-Setup-${FLOATBOAT_VERSION}-x64.exe" ${extra[@]+"${extra[@]}"}
           fi
           if [ "$IS_RC" = "false" ] && [ "$BUILD_PROFILE" = "release" ]; then
-            ./scripts/generate-latest-yml.sh --platform win "out/make/Floatboat-DeepSeek-Agent-Setup-${DEEPSEEK_VERSION}-x64.exe"
+            min_version_args "$DEEPSEEK_VERSION"
+            ./scripts/generate-latest-yml.sh --platform win "out/make/Floatboat-DeepSeek-Agent-Setup-${DEEPSEEK_VERSION}-x64.exe" ${extra[@]+"${extra[@]}"}
           else
             echo "ℹ️ DeepSeek Agent RC/test metadata intentionally skipped; manual-download artifacts only."
           fi
@@ -3445,6 +3471,7 @@ jobs:
           RELEASE_NOTES_ENABLED: ${{ needs.prepare.outputs.release_notes_enabled }}
           RELEASE_NOTES_SHA256: ${{ needs.prepare.outputs.release_notes_sha256 }}
           BASE_VERSION: ${{ inputs.version }}
+          FORCE_UPDATE: ${{ inputs.force_update }}
         run: |
           set -euo pipefail
 
@@ -3459,7 +3486,15 @@ jobs:
           fi
 
           verify_metadata() {
-            node release-tooling/.github/scripts/verify-update-metadata.cjs "$@" "${release_note_args[@]}"
+            local min_version_args=(--forbid-min-version) previous="" arg
+            if [ "${FORCE_UPDATE:-false}" = "true" ]; then
+              # 强制更新时 minVersion 必须等于该 metadata 的 --release-version。
+              for arg in "$@"; do
+                [ "$previous" = "--release-version" ] && min_version_args=(--expected-min-version "$arg")
+                previous="$arg"
+              done
+            fi
+            node release-tooling/.github/scripts/verify-update-metadata.cjs "$@" "${release_note_args[@]}" "${min_version_args[@]}"
           }
 
           if [ "$DESKTOP_VARIANT" != "deepseek-agent" ]; then

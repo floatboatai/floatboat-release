@@ -41,12 +41,19 @@ function parseArgs(argv) {
     releaseNotesSha256: '',
     baseVersion: '',
     forbidReleaseNotes: false,
+    expectedMinVersion: '',
+    forbidMinVersion: false,
   };
 
   for (let index = 0; index < argv.length; ) {
     const current = argv[index];
     if (current === '--forbid-release-notes') {
       options.forbidReleaseNotes = true;
+      index += 1;
+      continue;
+    }
+    if (current === '--forbid-min-version') {
+      options.forbidMinVersion = true;
       index += 1;
       continue;
     }
@@ -58,6 +65,7 @@ function parseArgs(argv) {
       '--release-notes-payload',
       '--release-notes-sha256',
       '--base-version',
+      '--expected-min-version',
     ].find((candidate) => current === candidate || current.startsWith(`${candidate}=`));
     if (!optionName) {
       fail(`未知参数：${current}`);
@@ -76,6 +84,8 @@ function parseArgs(argv) {
       options.releaseNotesPayloadPath = value;
     } else if (optionName === '--release-notes-sha256') {
       options.releaseNotesSha256 = value;
+    } else if (optionName === '--expected-min-version') {
+      options.expectedMinVersion = value;
     } else {
       options.baseVersion = value;
     }
@@ -92,6 +102,9 @@ function parseArgs(argv) {
   }
   if (options.forbidReleaseNotes && releaseNoteOptions.some(Boolean)) {
     fail('--forbid-release-notes 不能与 release note payload 校验参数同时使用');
+  }
+  if (options.forbidMinVersion && options.expectedMinVersion) {
+    fail('--forbid-min-version 不能与 --expected-min-version 同时使用');
   }
 
   return options;
@@ -192,6 +205,14 @@ function verifyUpdateMetadata(options) {
   }
   if (typeof metadata.releaseDate !== 'string' || Number.isNaN(Date.parse(metadata.releaseDate))) {
     fail(`元数据 releaseDate 无效：${String(metadata.releaseDate)}`);
+  }
+
+  // 强制更新门槛：客户端读到 minVersion 且自身版本更低时弹出不可关闭的强制更新。
+  if (options.expectedMinVersion && metadata.minVersion !== options.expectedMinVersion) {
+    fail(`元数据 minVersion 不符：期望 ${options.expectedMinVersion}，实际 ${String(metadata.minVersion)}`);
+  }
+  if (options.forbidMinVersion && metadata.minVersion != null) {
+    fail(`未开启强制更新，元数据不得包含 minVersion：${String(metadata.minVersion)}`);
   }
 
   if (options.forbidReleaseNotes && metadata.releaseNotes != null) {
