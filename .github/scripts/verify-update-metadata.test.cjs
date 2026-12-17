@@ -132,3 +132,24 @@ test('拒绝非 stable metadata 携带 releaseNotes', (context) => {
     forbidReleaseNotes: true,
   }));
 });
+
+test('强制更新时要求 minVersion 等于期望版本', (context) => {
+  const fixture = createFixture();
+  context.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+
+  assert.throws(() => verifyFixture(fixture, { expectedMinVersion: '1.2.3' }), /minVersion 不符/);
+  fixture.metadata.minVersion = '1.2.3';
+  fs.writeFileSync(fixture.metadataPath, yaml.dump(fixture.metadata), 'utf8');
+  assert.equal(verifyFixture(fixture, { expectedMinVersion: '1.2.3' }).releaseVersion, '1.2.3');
+  assert.throws(() => verifyFixture(fixture, { expectedMinVersion: '1.2.2' }), /minVersion 不符/);
+});
+
+test('未开启强制更新时拒绝带 minVersion 的元数据', (context) => {
+  const fixture = createFixture();
+  context.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+
+  assert.equal(verifyFixture(fixture, { forbidMinVersion: true }).releaseVersion, '1.2.3');
+  fixture.metadata.minVersion = '1.2.3';
+  fs.writeFileSync(fixture.metadataPath, yaml.dump(fixture.metadata), 'utf8');
+  assert.throws(() => verifyFixture(fixture, { forbidMinVersion: true }), /不得包含 minVersion/);
+});

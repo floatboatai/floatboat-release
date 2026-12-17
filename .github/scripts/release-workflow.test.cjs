@@ -618,3 +618,38 @@ test('工作台位置不能绕过送审开关、main及既有包范围检查', (
     { UPLOAD_UOS_STORE: 'false', WORKFLOW_REF: 'refs/heads/codex/packaging' },
   ]) assert.equal(spawnSync('bash', ['-c', script], { env: { ...base, ...override } }).status, 0, JSON.stringify(override));
 });
+
+test('force_update 只允许正式 stable，并把各变体版本写成 minVersion 后校验', () => {
+  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  assert.match(workflow, /\n      force_update:\n[\s\S]*?default: false\n        type: boolean/);
+  const scope = readNamedStep(workflow, 'Resolve release scope');
+  assert.match(scope, /force_update requires an official stable X\.Y\.Z release/);
+
+  for (const stepName of ['Generate macOS Update Metadata', 'Generate Windows Update Metadata']) {
+    const step = readNamedStep(workflow, stepName);
+    assert.match(step, /FORCE_UPDATE: \$\{\{ inputs\.force_update \}\}/);
+    assert.match(step, /min_version_args "\$FLOATBOAT_VERSION"/);
+    assert.match(step, /min_version_args "\$DEEPSEEK_VERSION"/);
+    assert.equal((step.match(/generate-latest-yml\.sh --platform [^\n]*\$\{extra\[@\]\+"\$\{extra\[@\]\}"\}/g) || []).length, 2);
+  }
+
+  const verifyStep = readNamedStep(workflow, 'Verify generated update metadata');
+  assert.match(verifyStep, /--expected-min-version "\$arg"/);
+  assert.match(verifyStep, /min_version_args=\(--forbid-min-version\)/);
+});
+
+test('force_update 的 minVersion 参数在开关关闭时为空、打开时等于传入版本', () => {
+  const step = readNamedStep(fs.readFileSync(workflowPath, 'utf8'), 'Generate macOS Update Metadata');
+  const fn = step.match(/min_version_args\(\) \{[^\n]*\}/)[0];
+  const run = (force) =>
+    spawnSync('bash', ['-c', `set -euo pipefail; ${fn}; min_version_args 0.8.1; printf '[%s]' \${extra[@]+"\${extra[@]}"}`], {
+      env: { ...process.env, FORCE_UPDATE: force },
+      encoding: 'utf8',
+    });
+  const off = run('false');
+  assert.equal(off.status, 0, off.stderr);
+  assert.equal(off.stdout, '[]');
+  const on = run('true');
+  assert.equal(on.status, 0, on.stderr);
+  assert.equal(on.stdout, '[--min-version][0.8.1]');
+});
