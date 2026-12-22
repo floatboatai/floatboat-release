@@ -69,11 +69,15 @@ for (const filename of ['release.yml', 'nightly.yml']) {
         assert.doesNotMatch(cached, /restore-keys/);
       }
 
-      // 不看 cache-hit：命中的文件也必须重新校验，全部来源失败时应终止打包。
+      // 不看 cache-hit：命中的文件也必须重新校验。下载失败不能在这里终止，否则绕过了应用打包自带的重试；
+      // 应用打包会再次执行同一脚本，仍失败才终止，因此不会打出缺模型的安装包。
       assert.equal(field(prepare, 'id'), 'speaker_model_prepare');
       assert.equal(field(prepare, 'if'), "steps.speaker_model_key.outputs.key != ''");
       assert.equal(field(prepare, 'run'), 'node scripts/bundle-speaker-model.mjs');
-      assert.equal(field(prepare, 'continue-on-error'), undefined);
+      assert.equal(field(prepare, 'continue-on-error'), 'true');
+      // 改平台变量会让脚本跳过并清空模型，改工作目录会让缓存路径落空。
+      assert.doesNotMatch(prepare, /^        (?:env|working-directory):/m);
+      for (const cached of [restore, save]) assert.doesNotMatch(cached, /fail-on-cache-miss/);
     });
   }
 
@@ -98,7 +102,7 @@ test('按源码脚本导出的哈希生成键；旧源码没有脚本或读不�
   const sha = 'a'.repeat(64);
   for (const [script, expected] of [
     [undefined, ''],
-    [`export const CAMPPLUS_BUNDLE = { sha256: '${sha}' };`, `key=speaker-model-campplus-${sha}\n`],
+    [`export const CAMPPLUS_BUNDLE = { sha256: '${sha}' };`, `key=speaker-model-v1-campplus-${sha}\n`],
     [`export const CAMPPLUS_BUNDLE = { sha256: 'bad' };`, ''],
     ['export const other = 1;', ''],
   ]) {
