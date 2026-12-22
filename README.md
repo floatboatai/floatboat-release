@@ -31,7 +31,7 @@ RC 和正式 stable 默认选择 `platforms=macos,windows,linux`、`linux_packag
 
 `release.yml` 的 `X.Y.Z-test.N` 版本使用 `desktop_variant=floatboat`、`is_rc=false`、
 `build_profile=release`、`package_set=app`。`platforms` 可选择 macOS、Windows、Linux 或现有多平台组合；
-macOS 包含 arm64/x64，Windows 为 x64，Linux 按 `linux_package` 构建普通 DEB、UOS 或两者的 amd64/arm64 包。
+macOS 只构建 arm64，Windows 为 x64，Linux 按 `linux_package` 构建普通 DEB、UOS 或两者的 amd64/arm64 包。
 
 test 保留正常签名、公证、运行时与包结构检查，仅保存 Actions artifacts，不创建 tag、GitHub Release、
 更新 feed 或通知，也不更新官网及 UOS 下载地址。所有选中平台都成功后，汇总任务核验安装包集合；
@@ -72,7 +72,7 @@ Linux/UOS 和 test launcher 不接入该缓存。可运行 `node --test .github/
 Release 和 Nightly 中实际会构建的 macOS、Windows job 共用一份 CAM++ 声纹模型缓存；macOS x64 只有正式版构建，Nightly、RC 和 test 不构建。
 缓存键由版本号 `v1` 和模型 SHA-256 组成，哈希从源码仓库 `scripts/bundle-speaker-model.mjs` 读取；模型版本不变就复用，升级后自动使用新键。
 恢复后仍由该脚本重新校验哈希，缺失、损坏或缓存服务不可用时照常下载；源码 ref 不含该脚本时整组步骤跳过。
-提前准备失败不终止 job，由应用打包内的同一脚本按原有重试继续，仍失败才终止，不会打出缺模型的安装包。
+提前准备最多等 5 分钟，失败或超时不终止 job，由应用打包内的同一脚本按原有重试继续，仍失败才终止，不会打出缺模型的安装包。
 已命中的缓存不会重新保存。若内容损坏或脚本改了目录结构，升级键里的版本号，或在仓库 Actions 的 Caches 页面删除 `speaker-model-v1-` 开头的缓存。
 Linux/UOS 和 test launcher 不接入。可运行 `node --test .github/scripts/speaker-model-cache-workflow.test.cjs` 验证。
 
