@@ -67,6 +67,13 @@ Linux/UOS 和 test launcher 不接入该缓存。可运行 `node --test .github/
 同仓 PR 修改缓存逻辑时，`verify-speaker-runtime-cache.yml` 在三个目标平台各执行两轮独立 job：首轮安装、验证并保存，
 第二轮必须命中相同缓存并再次通过安装与原生加载验证。两轮固定使用同一源码 SHA；该验收不制作或发布安装包。
 
+## 声纹模型缓存
+
+Release（含 test）和 Nightly 的 macOS arm64、macOS x64、Windows x64 job 共用一份 CAM++ 声纹模型缓存。
+缓存键只包含模型 SHA-256，从源码仓库 `scripts/bundle-speaker-model.mjs` 读取；模型版本不变就复用，升级后自动使用新键。
+恢复后仍由该脚本重新校验哈希，缺失、损坏或缓存服务不可用时照常下载；源码 ref 不含该脚本时整组步骤跳过。
+Linux/UOS 和 test launcher 不接入。可运行 `node --test .github/scripts/speaker-model-cache-workflow.test.cjs` 验证。
+
 ## Linux 双通道打包
 
 当 `release.yml` 的 `platforms` 包含 `linux` 时，`linux_package=auto` 默认在 RC 解析为 `uos-floatboat`，在正式 stable 解析为 `deb-and-uos`。显式选择 `deb`、`uos-floatboat` 或 `deb-and-uos` 仍受支持；完整 RC 只接受解析后的 `uos-floatboat`。正式版默认生成以下四包：
