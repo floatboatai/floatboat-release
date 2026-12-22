@@ -816,6 +816,51 @@ jobs:
         shell: bash
         run: rm -rf speaker-cache-tooling
 
+      # 源码 ref 早于该脚本时整组跳过；键取自源码固定的模型哈希，升级模型后自动换用新缓存。
+      - name: Resolve speaker model cache key
+        id: speaker_model_key
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f scripts/bundle-speaker-model.mjs ]; then
+            echo "源码不含声纹模型打包脚本，跳过模型缓存"
+            exit 0
+          fi
+          sha=$(node --input-type=module -e "const { CAMPPLUS_BUNDLE } = await import('./scripts/bundle-speaker-model.mjs'); console.log(CAMPPLUS_BUNDLE.sha256)" || true)
+          if [[ ! "$sha" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::warning::无法读取声纹模型哈希，本次不使用模型缓存"
+            exit 0
+          fi
+          echo "key=speaker-model-campplus-$sha" >> "$GITHUB_OUTPUT"
+
+      # 模型内容与平台无关，跨系统共用一份缓存。
+      - name: Restore speaker model cache
+        id: speaker_model_restore
+        if: steps.speaker_model_key.outputs.key != ''
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: resources/speaker-models
+          key: ${{ steps.speaker_model_key.outputs.key }}
+          enableCrossOsArchive: true
+
+      # 脚本会重新校验哈希：命中则复用，缺失或损坏则重新下载；应用打包时再次执行会直接复用。
+      - name: Prepare speaker model
+        id: speaker_model_prepare
+        if: steps.speaker_model_key.outputs.key != ''
+        shell: bash
+        run: node scripts/bundle-speaker-model.mjs
+
+      # 模型校验成功即保存，后续签名或应用打包失败仍可复用。
+      - name: Save speaker model cache
+        if: steps.speaker_model_restore.outputs.cache-hit != 'true' && steps.speaker_model_prepare.outcome == 'success'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: resources/speaker-models
+          key: ${{ steps.speaker_model_key.outputs.key }}
+          enableCrossOsArchive: true
+
       - name: Check code signing availability
         id: signing
         shell: bash
@@ -1177,6 +1222,51 @@ jobs:
         shell: bash
         run: rm -rf speaker-cache-tooling
 
+      # 源码 ref 早于该脚本时整组跳过；键取自源码固定的模型哈希，升级模型后自动换用新缓存。
+      - name: Resolve speaker model cache key
+        id: speaker_model_key
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f scripts/bundle-speaker-model.mjs ]; then
+            echo "源码不含声纹模型打包脚本，跳过模型缓存"
+            exit 0
+          fi
+          sha=$(node --input-type=module -e "const { CAMPPLUS_BUNDLE } = await import('./scripts/bundle-speaker-model.mjs'); console.log(CAMPPLUS_BUNDLE.sha256)" || true)
+          if [[ ! "$sha" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::warning::无法读取声纹模型哈希，本次不使用模型缓存"
+            exit 0
+          fi
+          echo "key=speaker-model-campplus-$sha" >> "$GITHUB_OUTPUT"
+
+      # 模型内容与平台无关，跨系统共用一份缓存。
+      - name: Restore speaker model cache
+        id: speaker_model_restore
+        if: steps.speaker_model_key.outputs.key != ''
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: resources/speaker-models
+          key: ${{ steps.speaker_model_key.outputs.key }}
+          enableCrossOsArchive: true
+
+      # 脚本会重新校验哈希：命中则复用，缺失或损坏则重新下载；应用打包时再次执行会直接复用。
+      - name: Prepare speaker model
+        id: speaker_model_prepare
+        if: steps.speaker_model_key.outputs.key != ''
+        shell: bash
+        run: node scripts/bundle-speaker-model.mjs
+
+      # 模型校验成功即保存，后续签名或应用打包失败仍可复用。
+      - name: Save speaker model cache
+        if: steps.speaker_model_restore.outputs.cache-hit != 'true' && steps.speaker_model_prepare.outcome == 'success'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: resources/speaker-models
+          key: ${{ steps.speaker_model_key.outputs.key }}
+          enableCrossOsArchive: true
+
       - name: Check code signing availability
         id: signing
         shell: bash
@@ -1537,6 +1627,51 @@ jobs:
       - name: Remove speaker cache tooling
         shell: bash
         run: rm -rf speaker-cache-tooling
+
+      # 源码 ref 早于该脚本时整组跳过；键取自源码固定的模型哈希，升级模型后自动换用新缓存。
+      - name: Resolve speaker model cache key
+        id: speaker_model_key
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ ! -f scripts/bundle-speaker-model.mjs ]; then
+            echo "源码不含声纹模型打包脚本，跳过模型缓存"
+            exit 0
+          fi
+          sha=$(node --input-type=module -e "const { CAMPPLUS_BUNDLE } = await import('./scripts/bundle-speaker-model.mjs'); console.log(CAMPPLUS_BUNDLE.sha256)" || true)
+          if [[ ! "$sha" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::warning::无法读取声纹模型哈希，本次不使用模型缓存"
+            exit 0
+          fi
+          echo "key=speaker-model-campplus-$sha" >> "$GITHUB_OUTPUT"
+
+      # 模型内容与平台无关，跨系统共用一份缓存。
+      - name: Restore speaker model cache
+        id: speaker_model_restore
+        if: steps.speaker_model_key.outputs.key != ''
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: resources/speaker-models
+          key: ${{ steps.speaker_model_key.outputs.key }}
+          enableCrossOsArchive: true
+
+      # 脚本会重新校验哈希：命中则复用，缺失或损坏则重新下载；应用打包时再次执行会直接复用。
+      - name: Prepare speaker model
+        id: speaker_model_prepare
+        if: steps.speaker_model_key.outputs.key != ''
+        shell: bash
+        run: node scripts/bundle-speaker-model.mjs
+
+      # 模型校验成功即保存，后续签名或应用打包失败仍可复用。
+      - name: Save speaker model cache
+        if: steps.speaker_model_restore.outputs.cache-hit != 'true' && steps.speaker_model_prepare.outcome == 'success'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: resources/speaker-models
+          key: ${{ steps.speaker_model_key.outputs.key }}
+          enableCrossOsArchive: true
 
       - name: Setup FFmpeg build toolchain
         uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884
