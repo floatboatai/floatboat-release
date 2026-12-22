@@ -75,6 +75,8 @@ for (const filename of ['release.yml', 'nightly.yml']) {
       assert.equal(field(prepare, 'if'), "steps.speaker_model_key.outputs.key != ''");
       assert.equal(field(prepare, 'run'), 'node scripts/bundle-speaker-model.mjs');
       assert.equal(field(prepare, 'continue-on-error'), 'true');
+      // 下载源连上却不返回数据时，不能让整个打包陪着等。
+      assert.equal(field(prepare, 'timeout-minutes'), '5');
       // 改平台变量会让脚本跳过并清空模型，改工作目录会让缓存路径落空。
       assert.doesNotMatch(prepare, /^        (?:env|working-directory):/m);
       for (const cached of [restore, save]) assert.doesNotMatch(cached, /fail-on-cache-miss/);

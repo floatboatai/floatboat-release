@@ -850,6 +850,7 @@ jobs:
         id: speaker_model_prepare
         if: steps.speaker_model_key.outputs.key != ''
         continue-on-error: true
+        timeout-minutes: 5
         shell: bash
         run: node scripts/bundle-speaker-model.mjs
 
@@ -1258,6 +1259,7 @@ jobs:
         id: speaker_model_prepare
         if: steps.speaker_model_key.outputs.key != ''
         continue-on-error: true
+        timeout-minutes: 5
         shell: bash
         run: node scripts/bundle-speaker-model.mjs
 
@@ -1666,6 +1668,7 @@ jobs:
         id: speaker_model_prepare
         if: steps.speaker_model_key.outputs.key != ''
         continue-on-error: true
+        timeout-minutes: 5
         shell: bash
         run: node scripts/bundle-speaker-model.mjs
 
