@@ -61,7 +61,7 @@ Release 和 Nightly 的 macOS arm64/x64、Windows x64 应用 job 缓存 pnpm sto
 缓存恢复不使用宽泛前缀；缓存服务不可用时正常下载依赖，依赖或原生库校验失败则停止打包。
 历史源码未声明的声纹依赖会由校验脚本明确跳过。
 
-此缓存不保存模型、`node_modules`、安装脚本生成的重建结果或签名应用，不改变模型的运行时下载方式；
+此缓存不保存模型、`node_modules`、安装脚本生成的重建结果或签名应用，模型缓存见下一节；
 Linux/UOS 和 test launcher 不接入该缓存。可运行 `node --test .github/scripts/speaker-runtime-cache*.test.cjs` 验证缓存身份与工作流契约。
 
 同仓 PR 修改缓存逻辑时，`verify-speaker-runtime-cache.yml` 在三个目标平台各执行两轮独立 job：首轮安装、验证并保存，
@@ -69,9 +69,11 @@ Linux/UOS 和 test launcher 不接入该缓存。可运行 `node --test .github/
 
 ## 声纹模型缓存
 
-Release（含 test）和 Nightly 的 macOS arm64、macOS x64、Windows x64 job 共用一份 CAM++ 声纹模型缓存。
-缓存键只包含模型 SHA-256，从源码仓库 `scripts/bundle-speaker-model.mjs` 读取；模型版本不变就复用，升级后自动使用新键。
+Release 和 Nightly 中实际会构建的 macOS、Windows job 共用一份 CAM++ 声纹模型缓存；macOS x64 只有正式版构建，Nightly、RC 和 test 不构建。
+缓存键由版本号 `v1` 和模型 SHA-256 组成，哈希从源码仓库 `scripts/bundle-speaker-model.mjs` 读取；模型版本不变就复用，升级后自动使用新键。
 恢复后仍由该脚本重新校验哈希，缺失、损坏或缓存服务不可用时照常下载；源码 ref 不含该脚本时整组步骤跳过。
+提前准备失败不终止 job，由应用打包内的同一脚本按原有重试继续，仍失败才终止，不会打出缺模型的安装包。
+已命中的缓存不会重新保存。若内容损坏或脚本改了目录结构，升级键里的版本号，或在仓库 Actions 的 Caches 页面删除 `speaker-model-v1-` 开头的缓存。
 Linux/UOS 和 test launcher 不接入。可运行 `node --test .github/scripts/speaker-model-cache-workflow.test.cjs` 验证。
 
 ## Linux 双通道打包

@@ -392,7 +392,7 @@ jobs:
             echo "::warning::无法读取声纹模型哈希，本次不使用模型缓存"
             exit 0
           fi
-          echo "key=speaker-model-campplus-$sha" >> "$GITHUB_OUTPUT"
+          echo "key=speaker-model-v1-campplus-$sha" >> "$GITHUB_OUTPUT"
 
       # 模型内容与平台无关，跨系统共用一份缓存。
       - name: Restore speaker model cache
@@ -406,9 +406,11 @@ jobs:
           enableCrossOsArchive: true
 
       # 脚本会重新校验哈希：命中则复用，缺失或损坏则重新下载；应用打包时再次执行会直接复用。
+      # 这里只是提前准备：下载失败不终止，由应用打包内的同一脚本重试并给出最终结果，不会漏掉模型。
       - name: Prepare speaker model
         id: speaker_model_prepare
         if: steps.speaker_model_key.outputs.key != ''
+        continue-on-error: true
         shell: bash
         run: node scripts/bundle-speaker-model.mjs
 
@@ -679,7 +681,7 @@ jobs:
             echo "::warning::无法读取声纹模型哈希，本次不使用模型缓存"
             exit 0
           fi
-          echo "key=speaker-model-campplus-$sha" >> "$GITHUB_OUTPUT"
+          echo "key=speaker-model-v1-campplus-$sha" >> "$GITHUB_OUTPUT"
 
       # 模型内容与平台无关，跨系统共用一份缓存。
       - name: Restore speaker model cache
@@ -693,9 +695,11 @@ jobs:
           enableCrossOsArchive: true
 
       # 脚本会重新校验哈希：命中则复用，缺失或损坏则重新下载；应用打包时再次执行会直接复用。
+      # 这里只是提前准备：下载失败不终止，由应用打包内的同一脚本重试并给出最终结果，不会漏掉模型。
       - name: Prepare speaker model
         id: speaker_model_prepare
         if: steps.speaker_model_key.outputs.key != ''
+        continue-on-error: true
         shell: bash
         run: node scripts/bundle-speaker-model.mjs
 
@@ -965,7 +969,7 @@ jobs:
             echo "::warning::无法读取声纹模型哈希，本次不使用模型缓存"
             exit 0
           fi
-          echo "key=speaker-model-campplus-$sha" >> "$GITHUB_OUTPUT"
+          echo "key=speaker-model-v1-campplus-$sha" >> "$GITHUB_OUTPUT"
 
       # 模型内容与平台无关，跨系统共用一份缓存。
       - name: Restore speaker model cache
@@ -979,9 +983,11 @@ jobs:
           enableCrossOsArchive: true
 
       # 脚本会重新校验哈希：命中则复用，缺失或损坏则重新下载；应用打包时再次执行会直接复用。
+      # 这里只是提前准备：下载失败不终止，由应用打包内的同一脚本重试并给出最终结果，不会漏掉模型。
       - name: Prepare speaker model
         id: speaker_model_prepare
         if: steps.speaker_model_key.outputs.key != ''
+        continue-on-error: true
         shell: bash
         run: node scripts/bundle-speaker-model.mjs
 
