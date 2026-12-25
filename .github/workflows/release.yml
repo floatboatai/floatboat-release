@@ -4077,6 +4077,69 @@ jobs:
             sleep "$delay"
           done
 
+      - name: Sync DeepSeek Agent website installer URLs
+        if: inputs.is_rc == false && inputs.build_profile == 'release' && needs.prepare.outputs.is_test != 'true' && needs.prepare.outputs.package_set != 'launcher' && needs.prepare.outputs.desktop_variant != 'floatboat'
+        shell: bash
+        env:
+          # DeepSeek Agent 站与官网共用同一个发布令牌，接口只写该站自己的配置。
+          INSTALLER_URLS_API_TOKEN: ${{ secrets.INSTALLER_URLS_API_TOKEN }}
+          INSTALLER_URLS_API_URL: https://deepseek-agent.com/api/ops/installer-urls
+          INSTALLER_DOWNLOAD_BASE_URL: ${{ vars.INSTALLER_DOWNLOAD_BASE_URL }}
+          VERSION: ${{ needs.prepare.outputs.deepseek_version }}
+        run: |
+          set -euo pipefail
+          for name in INSTALLER_URLS_API_TOKEN INSTALLER_DOWNLOAD_BASE_URL VERSION; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::${name} is required to sync DeepSeek Agent installer URLs"
+              exit 1
+            fi
+          done
+
+          windows_name="Floatboat-DeepSeek-Agent-Setup-${VERSION}-x64.exe"
+          mac_arm_name="Floatboat-DeepSeek-Agent-${VERSION}-arm64.dmg"
+          mac_x64_name="Floatboat-DeepSeek-Agent-${VERSION}-x64.dmg"
+          for name in "$windows_name" "$mac_arm_name" "$mac_x64_name"; do
+            if [ -z "$(find out/make -type f -name "$name" -print -quit)" ]; then
+              echo "::error::Missing DeepSeek Agent installer: ${name}"
+              exit 1
+            fi
+          done
+
+          base="${INSTALLER_DOWNLOAD_BASE_URL%/}/deepseek-agent"
+          payload=$(jq -n \
+            --arg windows "${base}/${windows_name}" \
+            --arg mac_arm "${base}/${mac_arm_name}" \
+            --arg mac_x64 "${base}/${mac_x64_name}" \
+            '{
+              DOWNLOAD_WINDOWS_BASE_INSTALLER_URL: $windows,
+              DOWNLOAD_MAC_ARM_INSTALLER_URL: $mac_arm,
+              DOWNLOAD_MAC_X86_INSTALLER_URL: $mac_x64
+            }')
+          curl --fail-with-body --silent --show-error --max-time 30 --retry 3 -X PATCH "$INSTALLER_URLS_API_URL" \
+            -H "Authorization: Bearer ${INSTALLER_URLS_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "$payload" \
+            -o /tmp/deepseek-installer-urls-update.json
+          jq -e '.code == 0' /tmp/deepseek-installer-urls-update.json >/dev/null
+
+          # 网站配置有缓存，写入后头一次回读可能还是旧值；请求偶发失败也重试。
+          for attempt in 1 2 3 4 5; do
+            if curl --fail-with-body --silent --show-error --max-time 30 \
+              "${INSTALLER_URLS_API_URL}?verify_version=${VERSION}&verify_attempt=${attempt}&verify_nonce=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+              -H "Authorization: Bearer ${INSTALLER_URLS_API_TOKEN}" \
+              -H "Cache-Control: no-cache, no-store" \
+              -o /tmp/deepseek-installer-urls-current.json \
+              && jq -e --argjson expected "$payload" '.code == 0 and .data == $expected' \
+              /tmp/deepseek-installer-urls-current.json >/dev/null; then
+              echo "✅ DeepSeek Agent installer URLs synced for ${VERSION}"
+              exit 0
+            fi
+            if [ "$attempt" -lt 5 ]; then sleep "$((attempt * 3))"; fi
+          done
+          echo "::error::DeepSeek Agent site did not return the new installer URLs"
+          jq '{code, message, data}' /tmp/deepseek-installer-urls-current.json || true
+          exit 1
+
   # ===========================================
   # Release Summary & Feishu Notification
   # ===========================================
