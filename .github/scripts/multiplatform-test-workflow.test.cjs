@@ -188,7 +188,7 @@ test('国内包 test 只构建国内变体，允许单平台和通用 Linux，�
     assert.equal(result.status, 0, `${selected}: ${result.log}`);
     assert.match(result.outputs, /^release_tag=test-cn-v/m);
     assert.deepEqual(JSON.parse(/^desktop_matrix=(.+)$/m.exec(result.outputs)[1]).include, [
-      { variant: 'floatboat-cn', display_name: 'Floatboat CN', artifact_base: 'Floatboat-CN', app_name: 'Floatboat' },
+      { variant: 'floatboat-cn', display_name: 'Floatboat CN', artifact_base: 'Floatboat-CN', app_name: 'Floatboat CN' },
     ]);
     assert.match(result.outputs, /^linux_package=deb$/m);
     assert.deepEqual(JSON.parse(/^linux_matrix=(.+)$/m.exec(result.outputs)[1]).include

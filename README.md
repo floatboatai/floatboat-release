@@ -17,7 +17,7 @@
 RC 和正式 stable 默认选择 `platforms=macos,windows,linux`、`linux_package=auto`、`upload_uos_store=false`。准备阶段将 `auto` 按发布类型解析：RC 构建 Floatboat UOS amd64、arm64 两包；正式 stable 构建通用 Linux 和 UOS 两套 amd64、arm64 安装包。两套 DEB 仅供手动下载安装，不进入 updater metadata；流水线不登录统信商店、不上传商店、不提交审核。
 
 - `release.yml` 默认仍通过 `desktop_variant=all` 构建三变体九包。
-- 国内包（`floatboat-cn`）只含国内厂商模型，制品名为 `Floatboat-CN-*`。macOS 用单独的证书和公证账号，发布前要配好六个 secret：`APPLE_CN_CERTIFICATE`、`APPLE_CN_CERTIFICATE_PASSWORD`、`APPLE_CN_IDENTITY`、`APPLE_CN_ID`、`APPLE_CN_APP_SPECIFIC_PASSWORD`、`APPLE_CN_TEAM_ID`，缺一个就构建失败，不会改用 Floatboat 的证书；Windows 仍用现有的 Racent 签名。它发布到 `floatboat-cn/` S3 前缀，并把地址写到官网的 `DOWNLOAD_CN_*` 配置（macOS、Windows 三项，构建 Linux 时再加 amd64、arm64 两项），由 aoe-backend 给国内 IP 使用；aoe-backend 要先部署支持这些字段的版本，否则最后的同步步骤会失败。
+- 国内包（`floatboat-cn`）只含国内厂商模型，应用名为 `Floatboat CN`，可与 Floatboat 同时安装，制品名为 `Floatboat-CN-*`。macOS 用单独的证书和公证账号，发布前要配好六个 secret：`APPLE_CN_CERTIFICATE`、`APPLE_CN_CERTIFICATE_PASSWORD`、`APPLE_CN_IDENTITY`、`APPLE_CN_ID`、`APPLE_CN_APP_SPECIFIC_PASSWORD`、`APPLE_CN_TEAM_ID`，缺一个就构建失败，不会改用 Floatboat 的证书；Windows 仍用现有的 Racent 签名。它发布到 `floatboat-cn/` S3 前缀，并把地址写到官网的 `DOWNLOAD_CN_*` 配置（macOS、Windows 三项，构建 Linux 时再加 amd64、arm64 两项），由 aoe-backend 给国内 IP 使用；aoe-backend 要先部署支持这些字段的版本，否则最后的同步步骤会失败。
 - 单独补发国内包使用 `desktop_variant=floatboat-cn`：仅允许 `is_rc=false`、`build_profile=release`、`package_set=app` 和 macOS + Windows（可加 Linux，`linux_package` 只接受 `auto` 或 `deb`，没有 UOS 专包），使用独立 `cn-vX.Y.Z` tag，不更新其他变体的 feed、制品或下载地址。
 - Desktop 源码还不支持国内包时（旧版本线的热修复），`desktop_variant=all` 会告警并跳过国内包，只发六个主安装包，国内包的 feed 和官网地址保持原样；`desktop_variant=floatboat-cn` 会在构建前失败。
 - 国内包跳过或暂停发布时，国内访客会一直下载到 `DOWNLOAD_CN_*` 里的旧版本；要改给全球包，在官网后台清空这些字段。
@@ -34,7 +34,7 @@ RC 和正式 stable 默认选择 `platforms=macos,windows,linux`、`linux_packag
 
 ## 多平台 test 安装包
 
-`release.yml` 的 `X.Y.Z-test.N` 版本使用 `desktop_variant=floatboat` 或 `floatboat-cn`（国内包，不支持 Linux）、`is_rc=false`、
+`release.yml` 的 `X.Y.Z-test.N` 版本使用 `desktop_variant=floatboat` 或 `floatboat-cn`（国内包，Linux 只能选 `linux_package=deb`）、`is_rc=false`、
 `build_profile=release`、`package_set=app`。`platforms` 可选择 macOS、Windows、Linux 或现有多平台组合；
 macOS 只构建 arm64，Windows 为 x64，Linux 按 `linux_package` 构建普通 DEB、UOS 或两者的 amd64/arm64 包。
 

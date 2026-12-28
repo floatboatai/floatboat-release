@@ -282,7 +282,7 @@ jobs:
               ;;
             all)
               release_tag="v${INPUT_VERSION}"
-              desktop_matrix='{"include":[{"variant":"floatboat","display_name":"Floatboat","artifact_base":"Floatboat","app_name":"Floatboat"},{"variant":"floatboat-cn","display_name":"Floatboat CN","artifact_base":"Floatboat-CN","app_name":"Floatboat"},{"variant":"deepseek-agent","display_name":"Floatboat DeepSeek Agent","artifact_base":"Floatboat-DeepSeek-Agent","app_name":"Floatboat DeepSeek Agent"}]}'
+              desktop_matrix='{"include":[{"variant":"floatboat","display_name":"Floatboat","artifact_base":"Floatboat","app_name":"Floatboat"},{"variant":"floatboat-cn","display_name":"Floatboat CN","artifact_base":"Floatboat-CN","app_name":"Floatboat CN"},{"variant":"deepseek-agent","display_name":"Floatboat DeepSeek Agent","artifact_base":"Floatboat-DeepSeek-Agent","app_name":"Floatboat DeepSeek Agent"}]}'
               ;;
             floatboat-cn)
               # 国内包发布 macOS、Windows 和通用 Linux deb；UOS 商店布局的包仍只由 Floatboat 提供。
@@ -304,7 +304,7 @@ jobs:
                 [ "$INPUT_PROMOTE_MERGED_BUGS" != "true" ] || { echo "::error::Floatboat CN-only publishing must not promote the shared Floatboat bug queue"; exit 1; }
                 release_tag="cn-v${INPUT_VERSION}"
               fi
-              desktop_matrix='{"include":[{"variant":"floatboat-cn","display_name":"Floatboat CN","artifact_base":"Floatboat-CN","app_name":"Floatboat"}]}'
+              desktop_matrix='{"include":[{"variant":"floatboat-cn","display_name":"Floatboat CN","artifact_base":"Floatboat-CN","app_name":"Floatboat CN"}]}'
               ;;
             deepseek-agent)
               if [ "$INPUT_IS_RC" != "false" ] || [ "$INPUT_BUILD_PROFILE" != "release" ]; then
@@ -335,7 +335,7 @@ jobs:
           # Linux 发行 Floatboat 和国内包，固定同时构建 amd64 与 arm64；DeepSeek Agent 不进入 Linux 矩阵。
           # arm64 使用 GitHub 公共 arm64 runner 原生构建，避免原生模块交叉编译。
           linux_floatboat='{"variant":"floatboat","display_name":"Floatboat","artifact_base":"Floatboat","app_name":"Floatboat","arch":"x64","debArch":"amd64","runner":"ubuntu-latest"},{"variant":"floatboat","display_name":"Floatboat","artifact_base":"Floatboat","app_name":"Floatboat","arch":"arm64","debArch":"arm64","runner":"ubuntu-24.04-arm"}'
-          linux_cn='{"variant":"floatboat-cn","display_name":"Floatboat CN","artifact_base":"Floatboat-CN","app_name":"Floatboat","arch":"x64","debArch":"amd64","runner":"ubuntu-latest"},{"variant":"floatboat-cn","display_name":"Floatboat CN","artifact_base":"Floatboat-CN","app_name":"Floatboat","arch":"arm64","debArch":"arm64","runner":"ubuntu-24.04-arm"}'
+          linux_cn='{"variant":"floatboat-cn","display_name":"Floatboat CN","artifact_base":"Floatboat-CN","app_name":"Floatboat CN","arch":"x64","debArch":"amd64","runner":"ubuntu-latest"},{"variant":"floatboat-cn","display_name":"Floatboat CN","artifact_base":"Floatboat-CN","app_name":"Floatboat CN","arch":"arm64","debArch":"arm64","runner":"ubuntu-24.04-arm"}'
           case "$INPUT_DESKTOP_VARIANT" in
             all) linux_matrix="{\"include\":[${linux_floatboat},${linux_cn}]}" ;;
             floatboat-cn) linux_matrix="{\"include\":[${linux_cn}]}" ;;
