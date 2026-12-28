@@ -218,7 +218,7 @@ test('国内包正式单独发布要求完整 macOS + Windows，可加 Linux，�
   assert.equal(runStep(step, context({ ...official, platforms: 'macos,windows,linux' })).status, 0);
   for (const overrides of [
     { platforms: 'macos' }, { platforms: 'windows' }, { platforms: 'linux' },
-    { build_profile: 'test' }, { promote_merged_bugs: true }, { is_rc: true, version: '0.6.7-rc.1' },
+    { build_profile: 'test' }, { promote_merged_bugs: true }, { version: '0.6.7-rc.1' },
   ]) {
     assert.notEqual(runStep(step, context({ ...official, ...overrides })).status, 0, JSON.stringify(overrides));
   }
@@ -229,6 +229,101 @@ test('国内包正式单独发布要求完整 macOS + Windows，可加 Linux，�
   assert.equal(condition(readStep('upload', 'Sync Floatboat CN website installer URLs'), ctx), true);
   assert.equal(condition(readStep('upload', 'Sync Floatboat website installer URLs'), ctx), false);
   assert.equal(condition(readStep('upload', 'Sync DeepSeek Agent website installer URLs'), ctx), false);
+});
+
+test('国内包 RC 只发 macOS arm64、Windows 和通用 Linux，不写 feed、官网或内部轨道', () => {
+  const scope = readStep('prepare', 'Resolve release scope');
+  const base = { version: '0.6.7-rc.1', desktop_variant: 'floatboat-cn', is_rc: true, linux_package: 'auto' };
+  for (const selected of ['macos,windows', 'macos,windows,linux']) {
+    const result = runStep(scope, context({ ...base, platforms: selected }));
+    assert.equal(result.status, 0, `${selected}: ${result.log}`);
+    assert.match(result.outputs, /^release_tag=cn-v0\.6\.7-rc\.1$/m);
+    assert.match(result.outputs, /^linux_package=deb$/m);
+    assert.match(result.outputs, /^is_test=false$/m);
+    for (const matrix of ['desktop_matrix', 'linux_matrix']) {
+      const { include } = JSON.parse(new RegExp(`^${matrix}=(.+)$`, 'm').exec(result.outputs)[1]);
+      assert.ok(include.every((item) => item.variant === 'floatboat-cn'), matrix);
+    }
+
+    const ctx = context({ ...base, platforms: selected, linux_package: 'deb' });
+    Object.assign(ctx.needs.prepare.outputs, { is_test: 'false', release_notes_enabled: 'false', cn_version: '0.6.7-cn-rc.1' });
+    for (const job of ['build-macos-x64', 'build-linux-uos', 'publish-linux-uos']) {
+      assert.equal(condition(readJob(job), ctx), false, job);
+      ctx.needs[job] = { result: 'skipped' };
+    }
+    assert.equal(condition(readJob('upload'), ctx), true);
+    assert.equal(condition(readJob('notify'), ctx), true);
+
+    const verify = readStep('upload', 'Verify required artifacts');
+    const files = Object.fromEntries(Object.keys(expectedFiles(selected, 'deb', '0.6.7-cn-rc.1'))
+      .map((file) => [file.replace('Floatboat-', 'Floatboat-CN-'), '']));
+    const verified = runStep(verify, ctx, files);
+    assert.equal(verified.status, 0, verified.log);
+    for (const file of Object.keys(files)) {
+      const { [file]: _, ...missing } = files;
+      assert.notEqual(runStep(verify, ctx, missing).status, 0, file);
+    }
+    assert.notEqual(runStep(verify, ctx, { ...files, 'out/make/Floatboat-CN-0.6.7-cn-rc.1-x64.dmg': '' }).status, 0);
+
+    // 元数据步骤会执行，但不能为国内包 RC 生成任何 feed。
+    const generator = { 'scripts/generate-latest-yml.sh': '#!/bin/sh\necho unexpected metadata >&2\nexit 9\n' };
+    for (const name of ['Generate macOS Update Metadata', 'Generate Windows Update Metadata']) {
+      const generated = runStep(readStep('upload', name), ctx, generator);
+      assert.equal(generated.status, 0, generated.log);
+    }
+    assert.equal(runStep(readStep('upload', 'Verify generated update metadata'), ctx).status, 0);
+
+    const publish = readStep('upload', 'Publish and verify Floatboat CN RC installers');
+    assert.equal(condition(publish, ctx), true);
+    assert.equal(condition(readStep('upload', 'Configure AWS credentials for Floatboat CN RC installers'), ctx), true);
+    assert.deepEqual(stepEnvironment(publish, ctx), {
+      CN_VERSION: '0.6.7-cn-rc.1', LINUX_DEB_ENABLED: String(selected.includes('linux')),
+    });
+    for (const name of ['Publish and verify internal RC updater', 'Publish and verify stable updater feeds',
+      'Sync Floatboat website installer URLs', 'Sync DeepSeek Agent website installer URLs', 'Sync Floatboat CN website installer URLs']) {
+      assert.equal(condition(readStep('upload', name), ctx), false, name);
+    }
+    const release = readStep('upload', 'Create GitHub Release');
+    assert.match(release, /prerelease: \$\{\{ inputs\.is_rc \|\|/);
+    assert.match(release, /'CN RC v\{0\}'/);
+  }
+
+  for (const overrides of [
+    { is_rc: false }, { version: '0.6.7' }, { version: '0.6.7-test.1' }, { platforms: 'macos' }, { platforms: 'linux' },
+    { linux_package: 'uos-floatboat' }, { linux_package: 'deb-and-uos' }, { upload_uos_store: true },
+    { build_profile: 'test' }, { promote_merged_bugs: true }, { desktop_variant: 'all' }, { desktop_variant: 'deepseek-agent' },
+  ]) {
+    const result = runStep(scope, context({ ...base, ...overrides }));
+    assert.notEqual(result.status, 0, JSON.stringify(overrides));
+    assert.match(result.log, /::error::/);
+  }
+  // 其他轨道不能触发国内包 RC 上传。
+  for (const overrides of [{ desktop_variant: 'floatboat' }, { is_rc: false, version: '0.6.7' }]) {
+    const ctx = context({ ...base, ...overrides });
+    ctx.needs.prepare.outputs.is_test = 'false';
+    assert.equal(condition(readStep('upload', 'Publish and verify Floatboat CN RC installers'), ctx), false);
+  }
+});
+
+test('国内包 RC 更新日志用源码提交作终点，优先对比国内包正式版', () => {
+  const step = readStep('prepare', 'Generate changelog');
+  for (const [tags, expected] of [[['v0.6.6'], 'v0.6.6'], [['v0.6.6', 'cn-v0.6.6'], 'cn-v0.6.6']]) {
+    const ctx = context({ version: '0.6.7-rc.1', desktop_variant: 'floatboat-cn', is_rc: true });
+    Object.assign(ctx.steps.release_scope.outputs, { is_test: 'false', release_tag: 'cn-v0.6.7-rc.1' });
+    const result = runStep(step, ctx, {}, (directory) => {
+      const git = (...args) => execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+        '-c', 'commit.gpgSign=false', '-c', 'tag.gpgSign=false', ...args], { cwd: directory, encoding: 'utf8' }).trim();
+      git('init', '-q');
+      git('commit', '-q', '--allow-empty', '-m', 'base');
+      for (const tag of tags) git('tag', tag);
+      git('commit', '-q', '--allow-empty', '-m', 'feat: cn change');
+      ctx.steps.source = { outputs: { source_sha: git('rev-parse', 'HEAD') } };
+      return {};
+    });
+    assert.equal(result.status, 0, result.log);
+    assert.match(result.outputs, new RegExp(`^prev_tag=${expected}$`, 'm'));
+    assert.match(result.log, /feat: cn change/);
+  }
 });
 
 test('源码不支持国内包时，单发国内包在构建前失败，all 跳过国内包继续发布', () => {
@@ -496,6 +591,7 @@ test('test 在所有平台范围关闭外部发布、商店暂存、bug 晋级�
     'Check Lark Base access for bug handoff',
     'Promote merged bug PRs to acceptance', 'Configure AWS credentials for internal RC updater',
     'Publish and verify internal RC updater', 'Configure AWS Credentials',
+    'Configure AWS credentials for Floatboat CN RC installers', 'Publish and verify Floatboat CN RC installers',
     'Publish and verify stable updater feeds', 'Sync Floatboat website installer URLs',
     'Sync Floatboat CN website installer URLs',
   ];

@@ -30,7 +30,7 @@ on:
           - "windows"
           - "linux"
       linux_package:
-        description: "Linux packages (auto: RC UOS only, stable generic DEB and UOS)"
+        description: "Linux packages (auto: RC UOS only, stable generic DEB and UOS, floatboat-cn generic DEB)"
         required: false
         default: "auto"
         type: choice
@@ -189,10 +189,10 @@ jobs:
           # 按轨道解析一次，所有构建与分发步骤消费同一个包集合。
           case "$INPUT_LINUX_PACKAGE" in
             auto)
-              if [ "$INPUT_IS_RC" = "true" ]; then
-                INPUT_LINUX_PACKAGE=uos-floatboat
-              elif [ "$INPUT_DESKTOP_VARIANT" = "floatboat-cn" ]; then
+              if [ "$INPUT_DESKTOP_VARIANT" = "floatboat-cn" ]; then
                 INPUT_LINUX_PACKAGE=deb
+              elif [ "$INPUT_IS_RC" = "true" ]; then
+                INPUT_LINUX_PACKAGE=uos-floatboat
               else
                 INPUT_LINUX_PACKAGE=deb-and-uos
               fi
@@ -242,8 +242,18 @@ jobs:
             echo "::notice::test build uses release profile for the selected platforms; only Actions artifacts are retained, with no tag, Release, feed, website, UOS publication, or notification."
           fi
 
-          if [ "$INPUT_IS_RC" = "true" ]; then
-            [ "$INPUT_DESKTOP_VARIANT" = "floatboat" ] || { echo "::error::RC publishing requires desktop_variant=floatboat"; exit 1; }
+          # 国内包的 RC 版本号不能走正式发布，否则会写入国内包 stable feed 和官网地址。
+          if [ "$INPUT_DESKTOP_VARIANT" = "floatboat-cn" ] && [ "$INPUT_IS_RC" != "true" ] && [[ "$INPUT_VERSION" == *-rc.* ]]; then
+            echo "::error::Floatboat CN RC versions require is_rc=true"
+            exit 1
+          fi
+
+          if [ "$INPUT_IS_RC" = "true" ] && [ "$INPUT_DESKTOP_VARIANT" = "floatboat-cn" ]; then
+            # 平台、Linux 包类型和构建配置由下方国内包分支统一校验。
+            [[ "$INPUT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-rc\.[0-9]+$ ]] || { echo "::error::Floatboat CN RC requires version X.Y.Z-rc.N"; exit 1; }
+            [ "$INPUT_UPLOAD_UOS_STORE" = "false" ] || { echo "::error::Floatboat CN RC does not support UOS publication"; exit 1; }
+          elif [ "$INPUT_IS_RC" = "true" ]; then
+            [ "$INPUT_DESKTOP_VARIANT" = "floatboat" ] || { echo "::error::RC publishing requires desktop_variant=floatboat or floatboat-cn"; exit 1; }
             if [ "$INPUT_UPLOAD_UOS_STORE" = "true" ]; then
               [ "$INPUT_PLATFORMS" = "linux" ] || { echo "::error::RC UOS publishing requires exactly linux"; exit 1; }
               [ "$INPUT_LINUX_PACKAGE" = "uos-floatboat" ] || { echo "::error::RC UOS publishing requires linux_package=uos-floatboat"; exit 1; }
@@ -299,7 +309,7 @@ jobs:
               else
                 case "$INPUT_PLATFORMS" in
                   "macos,windows"|"macos,windows,linux") ;;
-                  *) echo "::error::Floatboat CN official publishing requires macos,windows or macos,windows,linux"; exit 1 ;;
+                  *) echo "::error::Floatboat CN RC and official publishing requires macos,windows or macos,windows,linux"; exit 1 ;;
                 esac
                 [ "$INPUT_PROMOTE_MERGED_BUGS" != "true" ] || { echo "::error::Floatboat CN-only publishing must not promote the shared Floatboat bug queue"; exit 1; }
                 release_tag="cn-v${INPUT_VERSION}"
@@ -662,11 +672,20 @@ jobs:
           DESKTOP_VARIANT="${{ steps.release_scope.outputs.desktop_variant }}"
           CURRENT_TAG="${{ steps.release_scope.outputs.release_tag }}"
           SOURCE_SHA="${{ steps.source.outputs.source_sha }}"
+          RANGE_END="$CURRENT_TAG"
 
           echo "🔍 Finding previous tag for ${CURRENT_TAG} (is_rc=${IS_RC}, is_test=${IS_TEST})"
 
           if [ "$IS_TEST" = "true" ]; then
             PREV_TAG=$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+          elif [ "$IS_RC" == "true" ] && [ "$DESKTOP_VARIANT" = "floatboat-cn" ]; then
+            # RC 不在源码仓库建 tag，直接用源码提交；国内包还没有正式版时，对比上一个 Floatboat 正式版。
+            RANGE_END="$SOURCE_SHA"
+            PREV_TAG=$(git tag --sort=-v:refname | grep -E '^cn-v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+            if [ -z "$PREV_TAG" ]; then
+              PREV_TAG=$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -1)
+            fi
+            echo "  → CN RC, comparing to previous release: ${PREV_TAG:-none}"
           elif [ "$IS_RC" == "true" ]; then
             # Extract base version (e.g., 0.4.1 from 0.4.1-rc.12)
             BASE_VERSION=$(echo "$VERSION" | sed 's/-rc\.[0-9]*$//')
@@ -717,7 +736,7 @@ jobs:
               if [ "$IS_TEST" = "true" ]; then
                 CHANGES=$(git log "$SOURCE_SHA" --no-merges --format="- %s" -200)
               else
-                CHANGES=$(git log "${PREV_TAG}..${CURRENT_TAG}" --no-merges --format="- %s" | head -200)
+                CHANGES=$(git log "${PREV_TAG}..${RANGE_END}" --no-merges --format="- %s" | head -200)
               fi
               if [ -n "$CHANGES" ]; then
                 echo "$CHANGES"
@@ -3543,10 +3562,14 @@ jobs:
 
           if [ "$DESKTOP_VARIANT" = "floatboat-cn" ] || { [ "$DESKTOP_VARIANT" = "all" ] && [ -n "$CN_VERSION" ]; }; then
             require_file "out/make/Floatboat-CN-${CN_VERSION}-arm64.dmg" "Floatboat CN macOS arm64 DMG"
-            require_file "out/make/Floatboat-CN-${CN_VERSION}-x64.dmg" "Floatboat CN macOS x64 DMG"
+            if [ "$INCLUDE_MACOS_X64" = "true" ]; then
+              require_file "out/make/Floatboat-CN-${CN_VERSION}-x64.dmg" "Floatboat CN macOS x64 DMG"
+            fi
             require_file "out/make/Floatboat-CN-Setup-${CN_VERSION}-x64.exe" "Floatboat CN Windows x64 installer"
             require_file "out/make/Floatboat-CN-${CN_VERSION}-arm64.zip" "Floatboat CN macOS arm64 updater ZIP"
-            require_file "out/make/Floatboat-CN-${CN_VERSION}-x64.zip" "Floatboat CN macOS x64 updater ZIP"
+            if [ "$INCLUDE_MACOS_X64" = "true" ]; then
+              require_file "out/make/Floatboat-CN-${CN_VERSION}-x64.zip" "Floatboat CN macOS x64 updater ZIP"
+            fi
           fi
 
           if [ "$DESKTOP_VARIANT" = "all" ] || [ "$DESKTOP_VARIANT" = "deepseek-agent" ]; then
@@ -3588,7 +3611,7 @@ jobs:
           updater_zip_count=$(find out/make -maxdepth 1 -type f -name "*.zip" | wc -l | tr -d ' ')
           if [ "$DESKTOP_VARIANT" = "all" ]; then
             if [ -n "$CN_VERSION" ]; then expected_main=9; expected_zip=6; else expected_main=6; expected_zip=4; fi
-          elif [ "$DESKTOP_VARIANT" = "floatboat" ]; then
+          elif [ "$DESKTOP_VARIANT" = "floatboat" ] || [ "$DESKTOP_VARIANT" = "floatboat-cn" ]; then
             if [ "$INCLUDE_MACOS_X64" = "true" ]; then expected_main=3; expected_zip=2; else expected_main=2; expected_zip=1; fi
           else
             expected_main=3
@@ -3613,7 +3636,7 @@ jobs:
             fi
             if [ "$DESKTOP_VARIANT" = "floatboat-cn" ] || { [ "$DESKTOP_VARIANT" = "all" ] && [ -n "$CN_VERSION" ]; }; then
               echo "| Floatboat CN | macOS | arm64 | \`${CN_VERSION}\` | \`Floatboat-CN-${CN_VERSION}-arm64.dmg\` |"
-              echo "| Floatboat CN | macOS | x64 | \`${CN_VERSION}\` | \`Floatboat-CN-${CN_VERSION}-x64.dmg\` |"
+              [ "$INCLUDE_MACOS_X64" != "true" ] || echo "| Floatboat CN | macOS | x64 | \`${CN_VERSION}\` | \`Floatboat-CN-${CN_VERSION}-x64.dmg\` |"
               echo "| Floatboat CN | Windows | x64 | \`${CN_VERSION}\` | \`Floatboat-CN-Setup-${CN_VERSION}-x64.exe\` |"
             fi
             if [ "$DESKTOP_VARIANT" = "all" ] || [ "$DESKTOP_VARIANT" = "deepseek-agent" ]; then
@@ -3834,7 +3857,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.release_tag }}
-          name: ${{ needs.prepare.outputs.desktop_variant == 'deepseek-agent' && format('DeepSeek Release v{0}', inputs.version) || needs.prepare.outputs.desktop_variant == 'floatboat-cn' && format('CN Release v{0}', inputs.version) || inputs.build_profile == 'internal-test' && format('Internal Test v{0}', inputs.version) || inputs.build_profile == 'test' && format('Test v{0}', inputs.version) || inputs.is_rc == true && format('RC v{0}', inputs.version) || format('Release v{0}', inputs.version) }}
+          name: ${{ needs.prepare.outputs.desktop_variant == 'deepseek-agent' && format('DeepSeek Release v{0}', inputs.version) || needs.prepare.outputs.desktop_variant == 'floatboat-cn' && format(inputs.is_rc && 'CN RC v{0}' || 'CN Release v{0}', inputs.version) || inputs.build_profile == 'internal-test' && format('Internal Test v{0}', inputs.version) || inputs.build_profile == 'test' && format('Test v{0}', inputs.version) || inputs.is_rc == true && format('RC v{0}', inputs.version) || format('Release v{0}', inputs.version) }}
           body_path: /tmp/empty-release-body.md
           draft: false
           prerelease: ${{ inputs.is_rc || inputs.build_profile != 'release' }}
@@ -4056,6 +4079,23 @@ jobs:
           TRACK: rc
           FLOATBOAT_VERSION: ${{ needs.prepare.outputs.floatboat_version }}
         run: bash release-tooling/.github/scripts/publish-internal-updater.sh
+
+      # 国内包客户端只自动更新到 stable，因此 RC 只上传安装包，不写 feed 或 channel.yml。
+      - name: Configure AWS credentials for Floatboat CN RC installers
+        if: needs.prepare.outputs.is_test != 'true' && inputs.is_rc == true && inputs.build_profile == 'release' && needs.prepare.outputs.package_set != 'launcher' && needs.prepare.outputs.desktop_variant == 'floatboat-cn' && contains(inputs.platforms, 'macos') && contains(inputs.platforms, 'windows')
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: us-east-1
+
+      - name: Publish and verify Floatboat CN RC installers
+        if: needs.prepare.outputs.is_test != 'true' && inputs.is_rc == true && inputs.build_profile == 'release' && needs.prepare.outputs.package_set != 'launcher' && needs.prepare.outputs.desktop_variant == 'floatboat-cn' && contains(inputs.platforms, 'macos') && contains(inputs.platforms, 'windows')
+        shell: bash
+        env:
+          CN_VERSION: ${{ needs.prepare.outputs.cn_version }}
+          LINUX_DEB_ENABLED: ${{ contains(inputs.platforms, 'linux') && needs.prepare.outputs.linux_package == 'deb' }}
+        run: bash release-tooling/.github/scripts/publish-cn-rc-installers.sh
 
       # ===========================================
       # S3 Deploy (official releases only)
@@ -4503,12 +4543,14 @@ jobs:
               main_installer_names.extend([
                   f"Floatboat-CN-{cn_version}-arm64.dmg",
                   f"Floatboat-CN-Setup-{cn_version}-x64.exe",
-                  f"Floatboat-CN-{cn_version}-x64.dmg",
               ])
-              updater_zip_names.extend([
-                  f"Floatboat-CN-{cn_version}-arm64.zip",
-                  f"Floatboat-CN-{cn_version}-x64.zip",
-              ])
+              # 国内包 RC 不自动更新，updater ZIP 只留在 Actions 制品里。
+              if not is_rc:
+                  main_installer_names.append(f"Floatboat-CN-{cn_version}-x64.dmg")
+                  updater_zip_names.extend([
+                      f"Floatboat-CN-{cn_version}-arm64.zip",
+                      f"Floatboat-CN-{cn_version}-x64.zip",
+                  ])
           if has_deepseek:
               main_installer_names.extend([
                   f"Floatboat-DeepSeek-Agent-{deepseek_version}-arm64.dmg",
@@ -4566,6 +4608,8 @@ jobs:
           deepseek_version_line = f"DeepSeek Agent 版本：{deepseek_version}" if has_deepseek else "DeepSeek Agent：未构建、未发布、未更新 feed"
           deepseek_feed_note = "DeepSeek Agent RC/test 只提供手动下载，不写入自动更新 feed。" if has_deepseek and (is_rc or build_profile != "release") else ""
 
+          cn_feed_note = "国内包 RC 只提供手动下载，不写入自动更新 feed，也不修改官网下载地址。" if has_cn and is_rc else ""
+
           header = f"""{emoji} AOE Desktop {release_type} v{version}
 
           包类型：{package_set}
@@ -4599,6 +4643,7 @@ jobs:
           {launcher_links}
 
           {deepseek_feed_note}
+          {cn_feed_note}
           Linux .deb 不进入任何自动更新 feed：客户端自动更新仅在 macOS / Windows 启用。
 
           🔒 Release note 仅内部发送到飞书机器人，不写入公开 GitHub Release 页面。
