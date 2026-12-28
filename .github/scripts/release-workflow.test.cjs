@@ -145,21 +145,14 @@ test('macOS 发布打包会在外部签名或公证瞬时失败时进行三轮�
   }
 });
 
-test('通用 Linux 固定只构建 Floatboat amd64 与 arm64', () => {
+test('通用 Linux 只构建 Floatboat 与国内包的 amd64 和 arm64', () => {
   const workflow = fs.readFileSync(workflowPath, 'utf8');
-  const scopeStep = readNamedStep(workflow, 'Resolve release scope');
   const job = readNamedJob(workflow, 'build-linux');
-  const buildStep = readNamedStep(job, 'Build and package Floatboat (Linux ${{ matrix.arch }})');
-  const matrixMatch = /linux_matrix='([^']+)'/.exec(scopeStep);
+  const buildStep = readNamedStep(job, 'Build and package ${{ matrix.display_name }} (Linux ${{ matrix.arch }})');
 
-  assert.ok(matrixMatch, 'Resolve release scope 必须声明独立的 Floatboat Linux matrix');
-  assert.deepEqual(JSON.parse(matrixMatch[1]).include, [
-    { variant: 'floatboat', display_name: 'Floatboat', artifact_base: 'Floatboat', app_name: 'Floatboat', arch: 'x64', debArch: 'amd64', runner: 'ubuntu-latest' },
-    { variant: 'floatboat', display_name: 'Floatboat', artifact_base: 'Floatboat', app_name: 'Floatboat', arch: 'arm64', debArch: 'arm64', runner: 'ubuntu-24.04-arm' },
-  ]);
   assert.match(job, /needs\.prepare\.outputs\.desktop_variant != 'deepseek-agent'/);
   assert.match(job, /needs\.prepare\.outputs\.linux_package == 'deb-and-uos'/);
-  assert.doesNotMatch(job, /Floatboat-DeepSeek|deepseek_version|matrix\.variant ==/);
+  assert.doesNotMatch(job, /Floatboat-DeepSeek|deepseek_version/);
   assert.match(buildStep, /run: pnpm run forge:make:linux:deb --platform linux --arch \$\{\{ matrix\.arch \}\}\n/);
   assert.doesNotMatch(buildStep, /run: pnpm run [^\n]* -- /);
   assert.doesNotMatch(buildStep, /@electron-forge\/maker-/);
@@ -665,4 +658,16 @@ test('force_update 的 minVersion 参数在开关关闭时为空、打开时等�
   const on = run('true');
   assert.equal(on.status, 0, on.stderr);
   assert.equal(on.stdout, '[--min-version][0.8.1]');
+});
+
+test('国内包的 macOS 签名和公证只用 APPLE_CN_*，缺少时不回退到 Floatboat 的证书', () => {
+  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  for (const name of ['build-macos-arm64', 'build-macos-x64']) {
+    const job = readNamedJob(workflow, name);
+    assert.doesNotMatch(job, /secrets\.APPLE_/, name);
+    for (const key of ['CERTIFICATE', 'CERTIFICATE_PASSWORD', 'IDENTITY', 'ID', 'APP_SPECIFIC_PASSWORD', 'TEAM_ID']) {
+      const selected = `secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_${key}' || 'APPLE_${key}']`;
+      assert.equal(job.split(selected).length - 1, 2, `${name}/${key}`);
+    }
+  }
 });

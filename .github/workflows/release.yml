@@ -141,7 +141,7 @@ jobs:
       package_set: ${{ steps.package_set.outputs.package_set }}
       desktop_variant: ${{ steps.release_scope.outputs.desktop_variant }}
       desktop_matrix: ${{ steps.desktop_versions.outputs.desktop_matrix }}
-      linux_matrix: ${{ steps.release_scope.outputs.linux_matrix }}
+      linux_matrix: ${{ steps.desktop_versions.outputs.linux_matrix }}
       linux_package: ${{ steps.release_scope.outputs.linux_package }}
       release_tag: ${{ steps.release_scope.outputs.release_tag }}
       is_test: ${{ steps.release_scope.outputs.is_test }}
@@ -191,6 +191,8 @@ jobs:
             auto)
               if [ "$INPUT_IS_RC" = "true" ]; then
                 INPUT_LINUX_PACKAGE=uos-floatboat
+              elif [ "$INPUT_DESKTOP_VARIANT" = "floatboat-cn" ]; then
+                INPUT_LINUX_PACKAGE=deb
               else
                 INPUT_LINUX_PACKAGE=deb-and-uos
               fi
@@ -283,19 +285,22 @@ jobs:
               desktop_matrix='{"include":[{"variant":"floatboat","display_name":"Floatboat","artifact_base":"Floatboat","app_name":"Floatboat"},{"variant":"floatboat-cn","display_name":"Floatboat CN","artifact_base":"Floatboat-CN","app_name":"Floatboat"},{"variant":"deepseek-agent","display_name":"Floatboat DeepSeek Agent","artifact_base":"Floatboat-DeepSeek-Agent","app_name":"Floatboat DeepSeek Agent"}]}'
               ;;
             floatboat-cn)
-              # 国内包与 Floatboat 是同一个应用身份，只发布 macOS / Windows；Linux 与 UOS 仍由 Floatboat 提供。
+              # 国内包发布 macOS、Windows 和通用 Linux deb；UOS 商店布局的包仍只由 Floatboat 提供。
               if [ "$INPUT_BUILD_PROFILE" != "release" ]; then
                 echo "::error::Floatboat CN publishing is restricted to release-profile builds"
                 exit 1
               fi
-              if [[ ",$INPUT_PLATFORMS," == *,linux,* ]]; then
-                echo "::error::Floatboat CN does not support Linux"
+              if [[ ",$INPUT_PLATFORMS," == *,linux,* && "$INPUT_LINUX_PACKAGE" != "deb" ]]; then
+                echo "::error::Floatboat CN only supports the generic Linux deb; use linux_package=auto or deb"
                 exit 1
               fi
               if [ "$is_test" = "true" ]; then
                 release_tag="test-cn-v${INPUT_VERSION}"
               else
-                [ "$INPUT_PLATFORMS" = "macos,windows" ] || { echo "::error::Floatboat CN official publishing requires exactly macos,windows"; exit 1; }
+                case "$INPUT_PLATFORMS" in
+                  "macos,windows"|"macos,windows,linux") ;;
+                  *) echo "::error::Floatboat CN official publishing requires macos,windows or macos,windows,linux"; exit 1 ;;
+                esac
                 [ "$INPUT_PROMOTE_MERGED_BUGS" != "true" ] || { echo "::error::Floatboat CN-only publishing must not promote the shared Floatboat bug queue"; exit 1; }
                 release_tag="cn-v${INPUT_VERSION}"
               fi
@@ -327,9 +332,15 @@ jobs:
               ;;
           esac
 
-          # Linux 只发行 Floatboat，固定同时构建 amd64 与 arm64；DeepSeek Agent 不进入 Linux 矩阵。
+          # Linux 发行 Floatboat 和国内包，固定同时构建 amd64 与 arm64；DeepSeek Agent 不进入 Linux 矩阵。
           # arm64 使用 GitHub 公共 arm64 runner 原生构建，避免原生模块交叉编译。
-          linux_matrix='{"include":[{"variant":"floatboat","display_name":"Floatboat","artifact_base":"Floatboat","app_name":"Floatboat","arch":"x64","debArch":"amd64","runner":"ubuntu-latest"},{"variant":"floatboat","display_name":"Floatboat","artifact_base":"Floatboat","app_name":"Floatboat","arch":"arm64","debArch":"arm64","runner":"ubuntu-24.04-arm"}]}'
+          linux_floatboat='{"variant":"floatboat","display_name":"Floatboat","artifact_base":"Floatboat","app_name":"Floatboat","arch":"x64","debArch":"amd64","runner":"ubuntu-latest"},{"variant":"floatboat","display_name":"Floatboat","artifact_base":"Floatboat","app_name":"Floatboat","arch":"arm64","debArch":"arm64","runner":"ubuntu-24.04-arm"}'
+          linux_cn='{"variant":"floatboat-cn","display_name":"Floatboat CN","artifact_base":"Floatboat-CN","app_name":"Floatboat","arch":"x64","debArch":"amd64","runner":"ubuntu-latest"},{"variant":"floatboat-cn","display_name":"Floatboat CN","artifact_base":"Floatboat-CN","app_name":"Floatboat","arch":"arm64","debArch":"arm64","runner":"ubuntu-24.04-arm"}'
+          case "$INPUT_DESKTOP_VARIANT" in
+            all) linux_matrix="{\"include\":[${linux_floatboat},${linux_cn}]}" ;;
+            floatboat-cn) linux_matrix="{\"include\":[${linux_cn}]}" ;;
+            *) linux_matrix="{\"include\":[${linux_floatboat}]}" ;;
+          esac
 
           echo "desktop_variant=${INPUT_DESKTOP_VARIANT}" >> "$GITHUB_OUTPUT"
           echo "desktop_matrix=${desktop_matrix}" >> "$GITHUB_OUTPUT"
@@ -460,6 +471,7 @@ jobs:
           INPUT_VERSION: ${{ steps.release_scope.outputs.uos_desktop_version || inputs.version }}
           DESKTOP_VARIANT: ${{ steps.release_scope.outputs.desktop_variant }}
           DESKTOP_MATRIX: ${{ steps.release_scope.outputs.desktop_matrix }}
+          LINUX_MATRIX: ${{ steps.release_scope.outputs.linux_matrix }}
         run: |
           node <<'NODE'
           const fs = require('node:fs');
@@ -490,13 +502,16 @@ jobs:
             throw new Error('Desktop 源码不支持国内包（floatboat-cn），请改用已包含该变体的 repo_ref');
           }
           const desktopMatrix = JSON.parse(process.env.DESKTOP_MATRIX);
+          const linuxMatrix = JSON.parse(process.env.LINUX_MATRIX);
           if (!cnVersion && desktopVariant === 'all') {
-            desktopMatrix.include = desktopMatrix.include.filter(({ variant }) => variant !== 'floatboat-cn');
+            for (const matrix of [desktopMatrix, linuxMatrix]) {
+              matrix.include = matrix.include.filter(({ variant }) => variant !== 'floatboat-cn');
+            }
             console.log('::warning::Desktop 源码不支持国内包（floatboat-cn），本次跳过；国内包的 feed 和官网下载地址保持原样');
           }
           fs.appendFileSync(
             process.env.GITHUB_OUTPUT,
-            `floatboat_version=${floatboatVersion}\ndeepseek_version=${deepseekVersion}\ncn_version=${cnVersion}\ndesktop_matrix=${JSON.stringify(desktopMatrix)}\n`,
+            `floatboat_version=${floatboatVersion}\ndeepseek_version=${deepseekVersion}\ncn_version=${cnVersion}\ndesktop_matrix=${JSON.stringify(desktopMatrix)}\nlinux_matrix=${JSON.stringify(linuxMatrix)}\n`,
           );
           console.log(`Floatboat version: ${floatboatVersion}`);
           console.log(`DeepSeek version: ${deepseekVersion}`);
@@ -919,13 +934,14 @@ jobs:
         id: signing
         shell: bash
         env:
+          # 国内包用单独的 Apple 证书和公证账号（APPLE_CN_*）；缺少时直接失败，不回退到 Floatboat 的证书。
           BUILD_PROFILE: ${{ inputs.build_profile }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_IDENTITY: ${{ secrets.APPLE_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_CERTIFICATE: ${{ secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_CERTIFICATE' || 'APPLE_CERTIFICATE'] }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_CERTIFICATE_PASSWORD' || 'APPLE_CERTIFICATE_PASSWORD'] }}
+          APPLE_IDENTITY: ${{ secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_IDENTITY' || 'APPLE_IDENTITY'] }}
+          APPLE_ID: ${{ secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_ID' || 'APPLE_ID'] }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_APP_SPECIFIC_PASSWORD' || 'APPLE_APP_SPECIFIC_PASSWORD'] }}
+          APPLE_TEAM_ID: ${{ secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_TEAM_ID' || 'APPLE_TEAM_ID'] }}
         run: |
           set -euo pipefail
           missing=()
@@ -942,7 +958,7 @@ jobs:
 
           echo "available=false" >> "$GITHUB_OUTPUT"
           if [ "$BUILD_PROFILE" = "release" ]; then
-            echo "::error::Release-profile macOS packaging requires: ${missing[*]}"
+            echo "::error::Release-profile macOS packaging for ${{ matrix.display_name }} requires (APPLE_CN_* for Floatboat CN): ${missing[*]}"
             exit 1
           fi
           echo "::warning::macOS signing disabled for $BUILD_PROFILE profile; missing: ${missing[*]}"
@@ -951,8 +967,8 @@ jobs:
         if: steps.signing.outputs.available == 'true'
         uses: apple-actions/import-codesign-certs@v2
         with:
-          p12-file-base64: ${{ secrets.APPLE_CERTIFICATE }}
-          p12-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          p12-file-base64: ${{ secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_CERTIFICATE' || 'APPLE_CERTIFICATE'] }}
+          p12-password: ${{ secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_CERTIFICATE_PASSWORD' || 'APPLE_CERTIFICATE_PASSWORD'] }}
 
       - name: Clear bundled release notes
         shell: bash
@@ -1017,10 +1033,10 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=8192
           BUILD_OBFUSCATE: "true"
-          APPLE_IDENTITY: ${{ steps.signing.outputs.available == 'true' && secrets.APPLE_IDENTITY || '' }}
-          APPLE_ID: ${{ steps.signing.outputs.available == 'true' && secrets.APPLE_ID || '' }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ steps.signing.outputs.available == 'true' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ steps.signing.outputs.available == 'true' && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_IDENTITY: ${{ steps.signing.outputs.available == 'true' && secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_IDENTITY' || 'APPLE_IDENTITY'] || '' }}
+          APPLE_ID: ${{ steps.signing.outputs.available == 'true' && secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_ID' || 'APPLE_ID'] || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ steps.signing.outputs.available == 'true' && secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_APP_SPECIFIC_PASSWORD' || 'APPLE_APP_SPECIFIC_PASSWORD'] || '' }}
+          APPLE_TEAM_ID: ${{ steps.signing.outputs.available == 'true' && secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_TEAM_ID' || 'APPLE_TEAM_ID'] || '' }}
 
       - name: Verify packaged internal-test ASR config
         if: inputs.build_profile == 'internal-test'
@@ -1328,13 +1344,14 @@ jobs:
         id: signing
         shell: bash
         env:
+          # 国内包用单独的 Apple 证书和公证账号（APPLE_CN_*）；缺少时直接失败，不回退到 Floatboat 的证书。
           BUILD_PROFILE: ${{ inputs.build_profile }}
-          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
-          APPLE_IDENTITY: ${{ secrets.APPLE_IDENTITY }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_CERTIFICATE: ${{ secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_CERTIFICATE' || 'APPLE_CERTIFICATE'] }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_CERTIFICATE_PASSWORD' || 'APPLE_CERTIFICATE_PASSWORD'] }}
+          APPLE_IDENTITY: ${{ secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_IDENTITY' || 'APPLE_IDENTITY'] }}
+          APPLE_ID: ${{ secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_ID' || 'APPLE_ID'] }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_APP_SPECIFIC_PASSWORD' || 'APPLE_APP_SPECIFIC_PASSWORD'] }}
+          APPLE_TEAM_ID: ${{ secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_TEAM_ID' || 'APPLE_TEAM_ID'] }}
         run: |
           set -euo pipefail
           missing=()
@@ -1351,7 +1368,7 @@ jobs:
 
           echo "available=false" >> "$GITHUB_OUTPUT"
           if [ "$BUILD_PROFILE" = "release" ]; then
-            echo "::error::Release-profile macOS packaging requires: ${missing[*]}"
+            echo "::error::Release-profile macOS packaging for ${{ matrix.display_name }} requires (APPLE_CN_* for Floatboat CN): ${missing[*]}"
             exit 1
           fi
           echo "::warning::macOS signing disabled for $BUILD_PROFILE profile; missing: ${missing[*]}"
@@ -1360,8 +1377,8 @@ jobs:
         if: steps.signing.outputs.available == 'true'
         uses: apple-actions/import-codesign-certs@v2
         with:
-          p12-file-base64: ${{ secrets.APPLE_CERTIFICATE }}
-          p12-password: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          p12-file-base64: ${{ secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_CERTIFICATE' || 'APPLE_CERTIFICATE'] }}
+          p12-password: ${{ secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_CERTIFICATE_PASSWORD' || 'APPLE_CERTIFICATE_PASSWORD'] }}
 
       - name: Clear bundled release notes
         shell: bash
@@ -1426,10 +1443,10 @@ jobs:
         env:
           NODE_OPTIONS: --max-old-space-size=8192
           BUILD_OBFUSCATE: "true"
-          APPLE_IDENTITY: ${{ steps.signing.outputs.available == 'true' && secrets.APPLE_IDENTITY || '' }}
-          APPLE_ID: ${{ steps.signing.outputs.available == 'true' && secrets.APPLE_ID || '' }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ steps.signing.outputs.available == 'true' && secrets.APPLE_APP_SPECIFIC_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ steps.signing.outputs.available == 'true' && secrets.APPLE_TEAM_ID || '' }}
+          APPLE_IDENTITY: ${{ steps.signing.outputs.available == 'true' && secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_IDENTITY' || 'APPLE_IDENTITY'] || '' }}
+          APPLE_ID: ${{ steps.signing.outputs.available == 'true' && secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_ID' || 'APPLE_ID'] || '' }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ steps.signing.outputs.available == 'true' && secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_APP_SPECIFIC_PASSWORD' || 'APPLE_APP_SPECIFIC_PASSWORD'] || '' }}
+          APPLE_TEAM_ID: ${{ steps.signing.outputs.available == 'true' && secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_TEAM_ID' || 'APPLE_TEAM_ID'] || '' }}
 
       - name: Verify packaged internal-test ASR config
         if: inputs.build_profile == 'internal-test'
@@ -1958,7 +1975,7 @@ jobs:
     name: Build Floatboat Linux (${{ matrix.arch }})
     needs: prepare
     runs-on: ${{ matrix.runner }}
-    if: inputs.notify_only == false && (needs.prepare.outputs.linux_package == 'deb' || needs.prepare.outputs.linux_package == 'deb-and-uos') && needs.prepare.outputs.desktop_variant != 'deepseek-agent' && needs.prepare.outputs.desktop_variant != 'floatboat-cn' && needs.prepare.outputs.package_set != 'launcher' && contains(inputs.platforms, 'linux')
+    if: inputs.notify_only == false && (needs.prepare.outputs.linux_package == 'deb' || needs.prepare.outputs.linux_package == 'deb-and-uos') && needs.prepare.outputs.desktop_variant != 'deepseek-agent' && needs.prepare.outputs.package_set != 'launcher' && contains(inputs.platforms, 'linux')
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.linux_matrix) }}
@@ -2018,7 +2035,7 @@ jobs:
       - name: Inject Floatboat version into package.json
         shell: bash
         env:
-          VERSION: ${{ needs.prepare.outputs.floatboat_version }}
+          VERSION: ${{ matrix.variant == 'floatboat-cn' && needs.prepare.outputs.cn_version || needs.prepare.outputs.floatboat_version }}
         run: |
           node <<'NODE'
           const fs = require('node:fs');
@@ -2026,7 +2043,7 @@ jobs:
           pkg.version = process.env.VERSION;
           fs.writeFileSync('package.json', `${JSON.stringify(pkg, null, 2)}\n`);
           NODE
-          echo "✅ Floatboat package.json version set to $VERSION"
+          echo "✅ package.json version set to $VERSION"
 
       - name: Install Linux packaging toolchain
         shell: bash
@@ -2074,7 +2091,7 @@ jobs:
           if (digest !== process.env.RELEASE_NOTES_SHA256) throw new Error('Bundled release note digest mismatch');
           NODE
 
-      - name: Build and package Floatboat (Linux ${{ matrix.arch }})
+      - name: Build and package ${{ matrix.display_name }} (Linux ${{ matrix.arch }})
         # pnpm 会把 `--` 原样传给脚本，forge 随后忽略全部参数并跑 zip/deb/rpm 三个 maker；
         # --targets 还必须写 maker 名（deb）而不是包名，否则 MakerDeb 配置被静默丢弃。
         run: pnpm run forge:make:linux:deb --platform linux --arch ${{ matrix.arch }}
@@ -2109,8 +2126,8 @@ jobs:
       - name: Collect production Linux artifact
         shell: bash
         env:
-          VERSION: ${{ needs.prepare.outputs.floatboat_version }}
-          ARTIFACT_BASE: Floatboat
+          VERSION: ${{ matrix.variant == 'floatboat-cn' && needs.prepare.outputs.cn_version || needs.prepare.outputs.floatboat_version }}
+          ARTIFACT_BASE: ${{ matrix.artifact_base }}
           DEB_ARCH: ${{ matrix.debArch }}
         run: |
           set -euo pipefail
@@ -2132,13 +2149,13 @@ jobs:
           BUILT_DEB=$(find out/make -type f -name '*.deb' -print -quit)
           RELEASE_NAME="${ARTIFACT_BASE}-${VERSION}-${DEB_ARCH}.deb"
           cp "$BUILT_DEB" "dist/linux/${RELEASE_NAME}"
-          echo "✅ Floatboat Linux artifact: ${RELEASE_NAME} (built as $(basename "$BUILT_DEB"))"
+          echo "✅ Linux artifact: ${RELEASE_NAME} (built as $(basename "$BUILT_DEB"))"
 
       - name: Verify Debian package metadata
         shell: bash
         env:
-          VERSION: ${{ needs.prepare.outputs.floatboat_version }}
-          ARTIFACT_BASE: Floatboat
+          VERSION: ${{ matrix.variant == 'floatboat-cn' && needs.prepare.outputs.cn_version || needs.prepare.outputs.floatboat_version }}
+          ARTIFACT_BASE: ${{ matrix.artifact_base }}
           DEB_ARCH: ${{ matrix.debArch }}
         run: |
           set -euo pipefail
@@ -2186,7 +2203,7 @@ jobs:
       - name: Upload Linux artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: desktop-linux-${{ matrix.arch }}-floatboat
+          name: desktop-linux-${{ matrix.arch }}-${{ matrix.variant }}
           path: |
             dist/linux/*.deb
           retention-days: 3
@@ -3485,7 +3502,7 @@ jobs:
             fi
             if [ "$LINUX_REQUESTED" = "true" ]; then
               for deb_arch in amd64 arm64; do
-                require_file "out/make/Floatboat-${FLOATBOAT_VERSION}-${deb_arch}.deb" "Floatboat Linux ${deb_arch} test deb"
+                require_file "out/make/${test_base}-${test_version}-${deb_arch}.deb" "${test_base} Linux ${deb_arch} test deb"
               done
               expected_deb=2
             fi
@@ -3544,15 +3561,22 @@ jobs:
             fi
           fi
 
-          # 通用 Linux 只构建 Floatboat amd64 与 arm64 两个 deb，不混入 UOS 专包。
+          # 通用 Linux 为 Floatboat 和国内包各构建 amd64 与 arm64 两个 deb，不混入 UOS 专包。
           # UOS 送审包由独立 job 验证和发布，不进入此目录或普通 Release 制品计数。
+          expected_deb=0
+          linux_debs=()
           if [ "$LINUX_REQUESTED" = "true" ]; then
-            for deb_arch in amd64 arm64; do
-              require_file "out/make/Floatboat-${FLOATBOAT_VERSION}-${deb_arch}.deb" "Floatboat Linux ${deb_arch} deb"
+            if [ "$DESKTOP_VARIANT" != "floatboat-cn" ]; then linux_debs+=("Floatboat|${FLOATBOAT_VERSION}|Floatboat"); fi
+            if [ "$DESKTOP_VARIANT" = "floatboat-cn" ] || { [ "$DESKTOP_VARIANT" = "all" ] && [ -n "$CN_VERSION" ]; }; then
+              linux_debs+=("Floatboat-CN|${CN_VERSION}|Floatboat CN")
+            fi
+            for linux_deb in "${linux_debs[@]}"; do
+              IFS='|' read -r deb_base deb_version deb_label <<< "$linux_deb"
+              for deb_arch in amd64 arm64; do
+                require_file "out/make/${deb_base}-${deb_version}-${deb_arch}.deb" "${deb_label} Linux ${deb_arch} deb"
+                expected_deb=$((expected_deb + 1))
+              done
             done
-            expected_deb=2
-          else
-            expected_deb=0
           fi
           deb_count=$(find out/make -maxdepth 1 -type f -name "*.deb" | wc -l | tr -d ' ')
           if [ "$deb_count" -ne "$expected_deb" ]; then
@@ -3598,8 +3622,11 @@ jobs:
               echo "| Floatboat DeepSeek Agent | Windows | x64 | \`${DEEPSEEK_VERSION}\` | \`Floatboat-DeepSeek-Agent-Setup-${DEEPSEEK_VERSION}-x64.exe\` |"
             fi
             if [ "$LINUX_REQUESTED" = "true" ]; then
-              for deb_arch in amd64 arm64; do
-                echo "| Floatboat | Linux | ${deb_arch} | \`${FLOATBOAT_VERSION}\` | \`Floatboat-${FLOATBOAT_VERSION}-${deb_arch}.deb\` |"
+              for linux_deb in "${linux_debs[@]}"; do
+                IFS='|' read -r deb_base deb_version deb_label <<< "$linux_deb"
+                for deb_arch in amd64 arm64; do
+                  echo "| ${deb_label} | Linux | ${deb_arch} | \`${deb_version}\` | \`${deb_base}-${deb_version}-${deb_arch}.deb\` |"
+                done
               done
               echo ""
               echo "> Linux \`.deb\` 仅供手动下载：客户端自动更新只在 macOS / Windows 启用。"
@@ -4259,6 +4286,7 @@ jobs:
           INSTALLER_URLS_API_BASE_URL: ${{ vars.INSTALLER_URLS_API_BASE_URL }}
           INSTALLER_DOWNLOAD_BASE_URL: ${{ vars.INSTALLER_DOWNLOAD_BASE_URL }}
           VERSION: ${{ needs.prepare.outputs.cn_version }}
+          LINUX_DEB_ENABLED: ${{ contains(inputs.platforms, 'linux') && (needs.prepare.outputs.linux_package == 'deb' || needs.prepare.outputs.linux_package == 'deb-and-uos') }}
         run: |
           set -euo pipefail
           for name in INSTALLER_URLS_API_TOKEN INSTALLER_URLS_API_BASE_URL INSTALLER_DOWNLOAD_BASE_URL VERSION; do
@@ -4272,7 +4300,11 @@ jobs:
           windows_name="Floatboat-CN-Setup-${VERSION}-x64.exe"
           mac_arm_name="Floatboat-CN-${VERSION}-arm64.dmg"
           mac_x64_name="Floatboat-CN-${VERSION}-x64.dmg"
-          for name in "$windows_name" "$mac_arm_name" "$mac_x64_name"; do
+          names=("$windows_name" "$mac_arm_name" "$mac_x64_name")
+          linux_amd64_name="Floatboat-CN-${VERSION}-amd64.deb"
+          linux_arm64_name="Floatboat-CN-${VERSION}-arm64.deb"
+          if [ "$LINUX_DEB_ENABLED" = "true" ]; then names+=("$linux_amd64_name" "$linux_arm64_name"); fi
+          for name in "${names[@]}"; do
             if [ -z "$(find out/make -type f -name "$name" -print -quit)" ]; then
               echo "::error::Missing Floatboat CN installer: ${name}"
               exit 1
@@ -4289,6 +4321,16 @@ jobs:
               DOWNLOAD_CN_MAC_ARM_INSTALLER_URL: $mac_arm,
               DOWNLOAD_CN_MAC_X86_INSTALLER_URL: $mac_x64
             }')
+          # 本次没构建 Linux 时不动官网已有的 Linux 地址。
+          if [ "$LINUX_DEB_ENABLED" = "true" ]; then
+            payload=$(jq \
+              --arg amd64 "${base}/${linux_amd64_name}" \
+              --arg arm64 "${base}/${linux_arm64_name}" \
+              '. + {
+                DOWNLOAD_CN_LINUX_AMD64_INSTALLER_URL: $amd64,
+                DOWNLOAD_CN_LINUX_ARM64_INSTALLER_URL: $arm64
+              }' <<< "$payload")
+          fi
           curl --fail-with-body --silent --show-error --max-time 30 --retry 3 -X PATCH "$api_url" \
             -H "Authorization: Bearer ${INSTALLER_URLS_API_TOKEN}" \
             -H "Content-Type: application/json" \
@@ -4296,7 +4338,7 @@ jobs:
             -o /tmp/cn-installer-urls-update.json
           jq -e '.code == 0' /tmp/cn-installer-urls-update.json >/dev/null
 
-          # 接口同时返回全球包和 UOS 地址，这里只核对本步骤写入的三项；缓存旧值和偶发失败都重试。
+          # 接口同时返回全球包和 UOS 地址，这里只核对本步骤写入的地址；缓存旧值和偶发失败都重试。
           for attempt in 1 2 3 4 5; do
             if curl --fail-with-body --silent --show-error --max-time 30 \
               "${api_url}?verify_version=${VERSION}&verify_attempt=${attempt}&verify_nonce=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
@@ -4444,7 +4486,7 @@ jobs:
           has_floatboat = desktop_variant in ("all", "floatboat")
           has_cn = bool(cn_version) and desktop_variant in ("all", "floatboat-cn")
           has_deepseek = desktop_variant in ("all", "deepseek-agent")
-          generic_linux_requested = linux_platform_requested and has_floatboat and linux_package in ("deb", "deb-and-uos")
+          generic_linux_requested = linux_platform_requested and (has_floatboat or has_cn) and linux_package in ("deb", "deb-and-uos")
           uos_linux_requested = linux_platform_requested and has_floatboat and linux_package in ("uos-floatboat", "deb-and-uos")
           main_installer_names = []
           updater_zip_names = []
@@ -4480,7 +4522,10 @@ jobs:
           linux_deb_names = []
           if generic_linux_requested:
               for deb_arch in ("amd64", "arm64"):
-                  linux_deb_names.append(f"Floatboat-{floatboat_version}-{deb_arch}.deb")
+                  if has_floatboat:
+                      linux_deb_names.append(f"Floatboat-{floatboat_version}-{deb_arch}.deb")
+                  if has_cn:
+                      linux_deb_names.append(f"Floatboat-CN-{cn_version}-{deb_arch}.deb")
           uos_deb_names = []
           if uos_linux_requested:
               for deb_arch in ("amd64", "arm64"):

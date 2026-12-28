@@ -52,7 +52,7 @@ for (const site of sites) {
     [macX64Key]: `https://downloads.example.invalid/${site.folder}/${names[2]}`,
   };
 
-  function executeSync(t, { staleReads = 0, failedReads = 0, code = 0, artifacts = names } = {}) {
+  function executeSync(t, { staleReads = 0, failedReads = 0, code = 0, artifacts = names, linux = false, expectedUrls = expected } = {}) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'installer-urls-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const bin = path.join(root, 'bin');
@@ -78,9 +78,9 @@ fs.writeFileSync(option('-o'), JSON.stringify({ code: Number(process.env.MOCK_CO
     fs.writeFileSync(path.join(bin, 'sleep'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
     const result = spawnSync('bash', ['-c', shell.replaceAll(site.temporary, `${root}/installer-urls-`)], {
       cwd: root, encoding: 'utf8', env: {
-        ...process.env, PATH: `${bin}:${process.env.PATH}`, MOCK_CALLS: calls, MOCK_EXPECTED: JSON.stringify({ ...expected, ...site.extraData }), MOCK_STALE_KEY: macX64Key,
+        ...process.env, PATH: `${bin}:${process.env.PATH}`, MOCK_CALLS: calls, MOCK_EXPECTED: JSON.stringify({ ...expectedUrls, ...site.extraData }), MOCK_STALE_KEY: macX64Key,
         MOCK_STALE_READS: String(staleReads), MOCK_FAILED_READS: String(failedReads), MOCK_CODE: String(code),
-        INSTALLER_URLS_API_TOKEN: 'fake-test-token', ...site.environment,
+        INSTALLER_URLS_API_TOKEN: 'fake-test-token', LINUX_DEB_ENABLED: String(linux), ...site.environment,
         INSTALLER_DOWNLOAD_BASE_URL: 'https://downloads.example.invalid/', VERSION: version,
         GITHUB_RUN_ID: '1234', GITHUB_RUN_ATTEMPT: '2',
       },
@@ -96,6 +96,23 @@ fs.writeFileSync(option('-o'), JSON.stringify({ code: Number(process.env.MOCK_CO
     assert.deepEqual(result.calls[0].payload, expected);
     assert.ok(result.calls.every((call) => call.auth));
   });
+
+  if (site.prefix === 'DOWNLOAD_CN') {
+    test('国内包构建了 Linux 时一并写入两个 deb 地址，缺一个都不写网站', (t) => {
+      const debs = ['amd64', 'arm64'].map((arch) => `${site.base}-${version}-${arch}.deb`);
+      const expectedUrls = {
+        ...expected,
+        DOWNLOAD_CN_LINUX_AMD64_INSTALLER_URL: `https://downloads.example.invalid/${site.folder}/${debs[0]}`,
+        DOWNLOAD_CN_LINUX_ARM64_INSTALLER_URL: `https://downloads.example.invalid/${site.folder}/${debs[1]}`,
+      };
+      const result = executeSync(t, { linux: true, artifacts: [...names, ...debs], expectedUrls });
+      assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+      assert.deepEqual(result.calls[0].payload, expectedUrls);
+      const missing = executeSync(t, { linux: true, artifacts: [...names, debs[0]] });
+      assert.notEqual(missing.status, 0);
+      assert.equal(missing.calls.length, 0);
+    });
+  }
 
   test(`${site.label}：网站缓存返回旧值时重试，一直是旧值则失败`, (t) => {
     const recovered = executeSync(t, { staleReads: 2 });

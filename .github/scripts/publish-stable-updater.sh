@@ -130,6 +130,16 @@ append_cn_release() {
     "floatboat-cn/Floatboat-CN-${CN_VERSION}-arm64.zip"
     "floatboat-cn/Floatboat-CN-${CN_VERSION}-x64.zip"
   )
+  if [ "$LINUX_DEB_ENABLED" = "true" ]; then
+    artifact_files+=(
+      "${ARTIFACT_DIR}/Floatboat-CN-${CN_VERSION}-amd64.deb"
+      "${ARTIFACT_DIR}/Floatboat-CN-${CN_VERSION}-arm64.deb"
+    )
+    artifact_keys+=(
+      "floatboat-cn/Floatboat-CN-${CN_VERSION}-amd64.deb"
+      "floatboat-cn/Floatboat-CN-${CN_VERSION}-arm64.deb"
+    )
+  fi
   metadata_files+=(
     "${METADATA_ROOT}/floatboat-cn/floatboat-cn-mac.yml"
     "${METADATA_ROOT}/floatboat-cn/floatboat-cn.yml"

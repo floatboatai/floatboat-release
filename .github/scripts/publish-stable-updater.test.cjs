@@ -174,6 +174,8 @@ function createFixture() {
   const floatboatLinuxArtifacts = [
     `Floatboat-${floatboatVersion}-amd64.deb`,
     `Floatboat-${floatboatVersion}-arm64.deb`,
+    `Floatboat-CN-${cnVersion}-amd64.deb`,
+    `Floatboat-CN-${cnVersion}-arm64.deb`,
   ];
   const allArtifacts = [
     ...floatboatMacArtifacts,
@@ -356,7 +358,7 @@ test('依次发布十五个制品和六份元数据，并完成 CDN 回读', (co
   assert.match(calls.join('\n'), /aws cloudfront wait invalidation-completed/);
 });
 
-test('启用 Linux DEB 时只上传 Floatboat amd64 与 arm64，并通过 S3 与 CDN 校验', (context) => {
+test('启用 Linux DEB 时上传 Floatboat 与国内包的 amd64 和 arm64，并通过 S3 与 CDN 校验', (context) => {
   const fixture = createFixture();
   context.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
 
@@ -367,13 +369,15 @@ test('启用 Linux DEB 时只上传 Floatboat amd64 与 arm64，并通过 S3 与
   for (const objectPath of [
     `Floatboat-${fixture.floatboatVersion}-amd64.deb`,
     `Floatboat-${fixture.floatboatVersion}-arm64.deb`,
+    `floatboat-cn/Floatboat-CN-${fixture.cnVersion}-amd64.deb`,
+    `floatboat-cn/Floatboat-CN-${fixture.cnVersion}-arm64.deb`,
   ]) {
     assert.ok(fs.existsSync(path.join(releaseRoot, objectPath)), `缺少 Linux S3 对象：${objectPath}`);
   }
 
   const calls = fs.readFileSync(fixture.callLog, 'utf8');
-  assert.equal((calls.match(/\.deb s3:\/\/aoe-desktop-releases\//g) || []).length, 2);
-  assert.equal((calls.match(/--head[^\n]+\.deb/g) || []).length, 2);
+  assert.equal((calls.match(/\.deb s3:\/\/aoe-desktop-releases\//g) || []).length, 4);
+  assert.equal((calls.match(/--head[^\n]+\.deb/g) || []).length, 4);
   assert.doesNotMatch(calls, /Floatboat-DeepSeek-Agent-.*\.deb/);
 });
 

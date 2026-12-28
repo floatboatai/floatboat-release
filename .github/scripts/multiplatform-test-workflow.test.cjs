@@ -179,10 +179,10 @@ test('test 范围脚本接受既有平台选择，并保持 Floatboat 单变体�
   }
 });
 
-test('国内包 test 只构建国内变体，允许单平台，拒绝 Linux', () => {
+test('国内包 test 只构建国内变体，允许单平台和通用 Linux，拒绝 UOS 专包', () => {
   const step = readStep('prepare', 'Resolve release scope');
   const verify = readStep('upload', 'Verify required artifacts');
-  for (const selected of ['macos', 'windows', 'macos,windows']) {
+  for (const selected of platforms) {
     const ctx = context({ desktop_variant: 'floatboat-cn', platforms: selected, linux_package: 'auto' });
     const result = runStep(step, ctx);
     assert.equal(result.status, 0, `${selected}: ${result.log}`);
@@ -190,33 +190,40 @@ test('国内包 test 只构建国内变体，允许单平台，拒绝 Linux', ()
     assert.deepEqual(JSON.parse(/^desktop_matrix=(.+)$/m.exec(result.outputs)[1]).include, [
       { variant: 'floatboat-cn', display_name: 'Floatboat CN', artifact_base: 'Floatboat-CN', app_name: 'Floatboat' },
     ]);
+    assert.match(result.outputs, /^linux_package=deb$/m);
+    assert.deepEqual(JSON.parse(/^linux_matrix=(.+)$/m.exec(result.outputs)[1]).include
+      .map((item) => [item.variant, item.artifact_base, item.debArch]), [
+      ['floatboat-cn', 'Floatboat-CN', 'amd64'], ['floatboat-cn', 'Floatboat-CN', 'arm64'],
+    ]);
+    ctx.needs.prepare.outputs.linux_package = 'deb';
     ctx.needs.prepare.outputs.cn_version = '0.6.7-cn-test.1';
     const files = Object.fromEntries(Object.entries(expectedFiles(selected, 'deb', '0.6.7-cn-test.1'))
       .map(([file, contents]) => [file.replace('Floatboat-', 'Floatboat-CN-'), contents]));
     assert.equal(runStep(verify, ctx, files).status, 0, selected);
     assert.notEqual(runStep(verify, ctx, expectedFiles(selected, 'deb')).status, 0, '全球包不能冒充国内包');
   }
-  for (const selected of ['linux', 'macos,windows,linux']) {
-    const result = runStep(step, context({ desktop_variant: 'floatboat-cn', platforms: selected }));
-    assert.notEqual(result.status, 0, selected);
-    assert.match(result.log, /Floatboat CN does not support Linux/);
+  for (const linuxPackage of ['uos-floatboat', 'deb-and-uos']) {
+    const result = runStep(step, context({ desktop_variant: 'floatboat-cn', platforms: 'linux', linux_package: linuxPackage }));
+    assert.notEqual(result.status, 0, linuxPackage);
+    assert.match(result.log, /only supports the generic Linux deb/);
   }
 });
 
-test('国内包正式单独发布只接受完整 macOS + Windows，并使用独立 tag', () => {
+test('国内包正式单独发布要求完整 macOS + Windows，可加 Linux，并使用独立 tag', () => {
   const step = readStep('prepare', 'Resolve release scope');
   const official = { version: '0.6.7', desktop_variant: 'floatboat-cn', platforms: 'macos,windows', linux_package: 'auto' };
   const valid = runStep(step, context(official));
   assert.equal(valid.status, 0, valid.log);
   assert.match(valid.outputs, /^release_tag=cn-v0\.6\.7$/m);
+  assert.equal(runStep(step, context({ ...official, platforms: 'macos,windows,linux' })).status, 0);
   for (const overrides of [
-    { platforms: 'macos' }, { platforms: 'windows' }, { platforms: 'macos,windows,linux' },
+    { platforms: 'macos' }, { platforms: 'windows' }, { platforms: 'linux' },
     { build_profile: 'test' }, { promote_merged_bugs: true }, { is_rc: true, version: '0.6.7-rc.1' },
   ]) {
     assert.notEqual(runStep(step, context({ ...official, ...overrides })).status, 0, JSON.stringify(overrides));
   }
   const ctx = context(official);
-  assert.equal(condition(readJob('build-linux'), context({ ...official, platforms: 'linux', linux_package: 'deb' })), false);
+  assert.equal(condition(readJob('build-linux'), context({ ...official, platforms: 'linux', linux_package: 'deb' })), true);
   assert.equal(condition(readJob('build-linux-uos'), context({ ...official, platforms: 'linux', linux_package: 'uos-floatboat' })), false);
   ctx.needs.prepare.outputs.is_test = 'false';
   assert.equal(condition(readStep('upload', 'Sync Floatboat CN website installer URLs'), ctx), true);
@@ -239,9 +246,12 @@ test('源码不支持国内包时，单发国内包在构建前失败，all 跳�
     const ctx = context({ version: '0.6.7', desktop_variant: variant });
     const variants = variant === 'all' ? ['floatboat', 'floatboat-cn', 'deepseek-agent'] : [variant];
     ctx.steps.release_scope.outputs.desktop_matrix = JSON.stringify({ include: variants.map((id) => ({ variant: id })) });
+    ctx.steps.release_scope.outputs.linux_matrix = JSON.stringify({
+      include: variants.filter((id) => id !== 'deepseek-agent').map((id) => ({ variant: id })),
+    });
     return ctx;
   };
-  const builtVariants = ({ outputs }) => JSON.parse(outputs.match(/^desktop_matrix=(.+)$/m)[1]).include.map(({ variant }) => variant);
+  const builtVariants = ({ outputs }, matrix = 'desktop_matrix') => JSON.parse(outputs.match(new RegExp(`^${matrix}=(.+)$`, 'm'))[1]).include.map(({ variant }) => variant);
   const run = (variant, supportsCn) => runStep(
     step, scoped(variant),
     { 'scripts/packaging/releaseVariant.cjs': source(supportsCn) },
@@ -259,6 +269,8 @@ test('源码不支持国内包时，单发国内包在构建前失败，all 跳�
   assert.match(skipped.outputs, /^cn_version=$/m);
   assert.match(skipped.log, /::warning::.*跳过/);
   assert.deepEqual(builtVariants(skipped), ['floatboat', 'deepseek-agent']);
+  assert.deepEqual(builtVariants(run('all', true), 'linux_matrix'), ['floatboat', 'floatboat-cn']);
+  assert.deepEqual(builtVariants(skipped, 'linux_matrix'), ['floatboat']);
   const ctx = context({ version: '0.6.7', desktop_variant: 'all' });
   Object.assign(ctx.needs.prepare.outputs, { is_test: 'false', cn_version: '' });
   assert.equal(condition(readStep('upload', 'Sync Floatboat CN website installer URLs'), ctx), false);
@@ -526,13 +538,13 @@ test('test 发布护栏独立阻断发布输入，即使 prepare 尚未产生输
 test('正式三变体、国内包单独发布、DeepSeek-only 和 RC 制品校验保留原有平台范围', () => {
   const step = readStep('upload', 'Verify required artifacts');
   for (const variant of ['all', 'floatboat', 'floatboat-cn', 'deepseek-agent']) {
-    const selected = variant === 'all' ? 'macos,windows,linux' : 'macos,windows';
+    const selected = ['all', 'floatboat-cn'].includes(variant) ? 'macos,windows,linux' : 'macos,windows';
     const ctx = context({ version: '0.6.7', desktop_variant: variant, platforms: selected, linux_package: 'deb' });
     ctx.needs.prepare.outputs.is_test = 'false';
     const floatboat = expectedFiles(selected, 'deb', '0.6.7', ['arm64', 'x64']);
-    const renamed = (base) => Object.fromEntries(Object.entries(expectedFiles('macos,windows', 'deb', '0.6.7', ['arm64', 'x64']))
+    const renamed = (base, included = 'macos,windows') => Object.fromEntries(Object.entries(expectedFiles(included, 'deb', '0.6.7', ['arm64', 'x64']))
       .map(([file, contents]) => [file.replace('Floatboat-', `${base}-`), contents]));
-    const single = { floatboat, 'floatboat-cn': renamed('Floatboat-CN'), 'deepseek-agent': renamed('Floatboat-DeepSeek-Agent') };
+    const single = { floatboat, 'floatboat-cn': renamed('Floatboat-CN', selected), 'deepseek-agent': renamed('Floatboat-DeepSeek-Agent') };
     const files = variant === 'all' ? Object.assign({}, ...Object.values(single)) : single[variant];
     const result = runStep(step, ctx, files);
     assert.equal(result.status, 0, `${variant}: ${result.log}`);
