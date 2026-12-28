@@ -123,7 +123,7 @@ function createMetadata(artifactDirectory, releaseVersion, artifactNames) {
     path: primary.url,
     sha512: primary.sha512,
     releaseDate: '2026-07-28T00:00:00.000Z',
-    releaseNotes: createEnvelope(releaseVersion.replace(/-deepseek$/, ''), 'Release notes', '更新说明').payload,
+    releaseNotes: createEnvelope(releaseVersion.replace(/-(?:deepseek|cn)$/, ''), 'Release notes', '更新说明').payload,
   };
 }
 
@@ -132,17 +132,20 @@ function createFixture() {
   const workspace = path.join(root, 'workspace');
   const artifactDirectory = path.join(workspace, 'out', 'make');
   const metadataDirectory = path.join(workspace, 'dist');
+  const cnMetadataDirectory = path.join(metadataDirectory, 'floatboat-cn');
   const deepseekMetadataDirectory = path.join(metadataDirectory, 'deepseek-agent');
   const binDirectory = path.join(root, 'bin');
   const s3Root = path.join(root, 's3');
   const callLog = path.join(root, 'calls.log');
   fs.mkdirSync(artifactDirectory, { recursive: true });
+  fs.mkdirSync(cnMetadataDirectory, { recursive: true });
   fs.mkdirSync(deepseekMetadataDirectory, { recursive: true });
   fs.mkdirSync(binDirectory, { recursive: true });
   fs.writeFileSync(callLog, '');
   createCommandDoubles(binDirectory);
 
   const floatboatVersion = '1.2.3';
+  const cnVersion = '1.2.3-cn';
   const deepseekVersion = '1.2.3-deepseek';
   const releaseNotes = createEnvelope(floatboatVersion, 'Release notes', '更新说明');
   const releaseNotesPath = path.join(root, 'payload.json');
@@ -154,6 +157,13 @@ function createFixture() {
     `Floatboat-${floatboatVersion}-x64.zip`,
   ];
   const floatboatWindowsArtifact = `Floatboat-Setup-${floatboatVersion}-x64.exe`;
+  const cnMacArtifacts = [
+    `Floatboat-CN-${cnVersion}-arm64.dmg`,
+    `Floatboat-CN-${cnVersion}-x64.dmg`,
+    `Floatboat-CN-${cnVersion}-arm64.zip`,
+    `Floatboat-CN-${cnVersion}-x64.zip`,
+  ];
+  const cnWindowsArtifact = `Floatboat-CN-Setup-${cnVersion}-x64.exe`;
   const deepseekMacArtifacts = [
     `Floatboat-DeepSeek-Agent-${deepseekVersion}-arm64.dmg`,
     `Floatboat-DeepSeek-Agent-${deepseekVersion}-x64.dmg`,
@@ -164,11 +174,15 @@ function createFixture() {
   const floatboatLinuxArtifacts = [
     `Floatboat-${floatboatVersion}-amd64.deb`,
     `Floatboat-${floatboatVersion}-arm64.deb`,
+    `Floatboat-CN-${cnVersion}-amd64.deb`,
+    `Floatboat-CN-${cnVersion}-arm64.deb`,
   ];
   const allArtifacts = [
     ...floatboatMacArtifacts,
     floatboatWindowsArtifact,
     ...floatboatLinuxArtifacts,
+    ...cnMacArtifacts,
+    cnWindowsArtifact,
     ...deepseekMacArtifacts,
     deepseekWindowsArtifact,
   ];
@@ -183,6 +197,14 @@ function createFixture() {
   fs.writeFileSync(
     path.join(metadataDirectory, 'latest.yml'),
     yaml.dump(createMetadata(artifactDirectory, floatboatVersion, [floatboatWindowsArtifact])),
+  );
+  fs.writeFileSync(
+    path.join(cnMetadataDirectory, 'floatboat-cn-mac.yml'),
+    yaml.dump(createMetadata(artifactDirectory, cnVersion, cnMacArtifacts)),
+  );
+  fs.writeFileSync(
+    path.join(cnMetadataDirectory, 'floatboat-cn.yml'),
+    yaml.dump(createMetadata(artifactDirectory, cnVersion, [cnWindowsArtifact])),
   );
   fs.writeFileSync(
     path.join(deepseekMetadataDirectory, 'deepseek-agent-mac.yml'),
@@ -201,6 +223,7 @@ function createFixture() {
     s3Root,
     callLog,
     floatboatVersion,
+    cnVersion,
     deepseekVersion,
     releaseNotesPath,
     releaseNotesDigest: releaseNotes.digest,
@@ -217,6 +240,7 @@ function runPublish(fixture, desktopVariant = 'all', extraEnv = {}) {
       GITHUB_WORKSPACE: fixture.workspace,
       DESKTOP_VARIANT: desktopVariant,
       FLOATBOAT_VERSION: fixture.floatboatVersion,
+      CN_VERSION: fixture.cnVersion,
       DEEPSEEK_VERSION: fixture.deepseekVersion,
       RELEASE_NOTES_PAYLOAD: fixture.releaseNotesPath,
       RELEASE_NOTES_SHA256: fixture.releaseNotesDigest,
@@ -252,6 +276,8 @@ test('显式禁用 release notes 时要求 metadata 不包含 releaseNotes 并�
   for (const metadataPath of [
     path.join(fixture.metadataDirectory, 'latest-mac.yml'),
     path.join(fixture.metadataDirectory, 'latest.yml'),
+    path.join(fixture.metadataDirectory, 'floatboat-cn', 'floatboat-cn-mac.yml'),
+    path.join(fixture.metadataDirectory, 'floatboat-cn', 'floatboat-cn.yml'),
     path.join(fixture.metadataDirectory, 'deepseek-agent', 'deepseek-agent-mac.yml'),
     path.join(fixture.metadataDirectory, 'deepseek-agent', 'deepseek-agent.yml'),
   ]) {
@@ -285,7 +311,7 @@ test('禁用 release notes 时拒绝 metadata 中残留的 releaseNotes', (conte
   assert.equal(fs.readFileSync(fixture.callLog, 'utf8'), '');
 });
 
-test('依次发布十个制品和四份元数据，并完成 CDN 回读', (context) => {
+test('依次发布十五个制品和六份元数据，并完成 CDN 回读', (context) => {
   const fixture = createFixture();
   context.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
 
@@ -326,13 +352,13 @@ test('依次发布十个制品和四份元数据，并完成 CDN 回读', (conte
     .filter(({ call }) => call.includes('.yml s3://'))
     .map(({ index }) => index);
 
-  assert.equal(artifactUploadIndices.length, 10);
-  assert.equal(metadataUploadIndices.length, 4);
+  assert.equal(artifactUploadIndices.length, 15);
+  assert.equal(metadataUploadIndices.length, 6);
   assert.ok(Math.max(...artifactUploadIndices) < Math.min(...metadataUploadIndices));
   assert.match(calls.join('\n'), /aws cloudfront wait invalidation-completed/);
 });
 
-test('启用 Linux DEB 时只上传 Floatboat amd64 与 arm64，并通过 S3 与 CDN 校验', (context) => {
+test('启用 Linux DEB 时上传 Floatboat 与国内包的 amd64 和 arm64，并通过 S3 与 CDN 校验', (context) => {
   const fixture = createFixture();
   context.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
 
@@ -343,13 +369,15 @@ test('启用 Linux DEB 时只上传 Floatboat amd64 与 arm64，并通过 S3 与
   for (const objectPath of [
     `Floatboat-${fixture.floatboatVersion}-amd64.deb`,
     `Floatboat-${fixture.floatboatVersion}-arm64.deb`,
+    `floatboat-cn/Floatboat-CN-${fixture.cnVersion}-amd64.deb`,
+    `floatboat-cn/Floatboat-CN-${fixture.cnVersion}-arm64.deb`,
   ]) {
     assert.ok(fs.existsSync(path.join(releaseRoot, objectPath)), `缺少 Linux S3 对象：${objectPath}`);
   }
 
   const calls = fs.readFileSync(fixture.callLog, 'utf8');
-  assert.equal((calls.match(/\.deb s3:\/\/aoe-desktop-releases\//g) || []).length, 2);
-  assert.equal((calls.match(/--head[^\n]+\.deb/g) || []).length, 2);
+  assert.equal((calls.match(/\.deb s3:\/\/aoe-desktop-releases\//g) || []).length, 4);
+  assert.equal((calls.match(/--head[^\n]+\.deb/g) || []).length, 4);
   assert.doesNotMatch(calls, /Floatboat-DeepSeek-Agent-.*\.deb/);
 });
 
@@ -384,6 +412,44 @@ test('DeepSeek-only 只发布独立前缀下的五个制品和两份元数据', 
     'DeepSeek-only 只能失效独立 CDN 前缀',
   );
   assert.equal(calls.some((call) => /s3:\/\/aoe-desktop-releases\/(latest|Floatboat-)/.test(call)), false);
+});
+
+test('国内包单独发布只写 floatboat-cn 前缀，不改动 Floatboat 与 DeepSeek feed', (context) => {
+  const fixture = createFixture();
+  context.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+
+  const result = runPublish(fixture, 'floatboat-cn', { FLOATBOAT_VERSION: '', DEEPSEEK_VERSION: '' });
+
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  const releaseRoot = path.join(fixture.s3Root, 'aoe-desktop-releases');
+  assert.deepEqual(fs.readdirSync(releaseRoot), ['floatboat-cn']);
+  assert.deepEqual(
+    fs.readdirSync(path.join(releaseRoot, 'floatboat-cn')).filter((name) => !name.endsWith('.metadata.json')).sort(),
+    [
+      `Floatboat-CN-${fixture.cnVersion}-arm64.dmg`,
+      `Floatboat-CN-${fixture.cnVersion}-arm64.zip`,
+      `Floatboat-CN-${fixture.cnVersion}-x64.dmg`,
+      `Floatboat-CN-${fixture.cnVersion}-x64.zip`,
+      `Floatboat-CN-Setup-${fixture.cnVersion}-x64.exe`,
+      'floatboat-cn-mac.yml',
+      'floatboat-cn.yml',
+    ].sort(),
+  );
+  const calls = fs.readFileSync(fixture.callLog, 'utf8');
+  assert.match(calls, /create-invalidation[^\n]*\/floatboat-cn\/\*/);
+});
+
+test('源码没有国内包时 all 照常发布其余 feed，不碰国内包前缀', (context) => {
+  const fixture = createFixture();
+  context.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+
+  const result = runPublish(fixture, 'all', { CN_VERSION: '' });
+
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  const published = fs.readdirSync(path.join(fixture.s3Root, 'aoe-desktop-releases'));
+  assert.ok(published.includes('latest.yml') && published.includes('deepseek-agent'));
+  assert.equal(published.includes('floatboat-cn'), false);
+  assert.doesNotMatch(fs.readFileSync(fixture.callLog, 'utf8'), /floatboat-cn/);
 });
 
 test('CloudFront waiter 无权限时回退到 CDN 内容校验并保持发布成功', (context) => {

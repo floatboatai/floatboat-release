@@ -68,6 +68,7 @@ test('只有正式 release 会发布并验证选定范围的 stable feed', () =>
   assert.match(publishStep, /needs\.prepare\.outputs\.package_set != 'launcher'/);
   assert.match(publishStep, /DESKTOP_VARIANT: \$\{\{ needs\.prepare\.outputs\.desktop_variant \}\}/);
   assert.match(publishStep, /FLOATBOAT_VERSION: \$\{\{ needs\.prepare\.outputs\.floatboat_version \}\}/);
+  assert.match(publishStep, /CN_VERSION: \$\{\{ needs\.prepare\.outputs\.cn_version \}\}/);
   assert.match(publishStep, /DEEPSEEK_VERSION: \$\{\{ needs\.prepare\.outputs\.deepseek_version \}\}/);
   assert.match(publishStep, /LINUX_DEB_ENABLED: \$\{\{ contains\(inputs\.platforms, 'linux'\) && \(needs\.prepare\.outputs\.linux_package == 'deb' \|\| needs\.prepare\.outputs\.linux_package == 'deb-and-uos'\) \}\}/);
   assert.match(publishStep, /bash release-tooling\/\.github\/scripts\/publish-stable-updater\.sh/);
@@ -90,15 +91,24 @@ test('DeepSeek-only 使用独立矩阵与 release tag，并跳过 Floatboat 网�
   assert.match(githubReleaseStep, /tag_name: \$\{\{ needs\.prepare\.outputs\.release_tag \}\}/);
 });
 
+test('每个按变体取版本的步骤都认识国内包', () => {
+  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  const expressions = workflow.match(/VERSION: \$\{\{ matrix\.variant ==[^\n]*/g);
+  assert.ok(expressions.length > 0);
+  for (const expression of expressions) {
+    assert.match(expression, /matrix\.variant == 'floatboat-cn' && needs\.prepare\.outputs\.cn_version/);
+  }
+});
+
 test('DeepSeek-only 生成和验证元数据时不会生成 Floatboat latest 文件', () => {
   const workflow = fs.readFileSync(workflowPath, 'utf8');
   const macMetadataStep = readNamedStep(workflow, 'Generate macOS Update Metadata');
   const windowsMetadataStep = readNamedStep(workflow, 'Generate Windows Update Metadata');
   const verifyStep = readNamedStep(workflow, 'Verify generated update metadata');
 
-  assert.match(macMetadataStep, /if \[ "\$DESKTOP_VARIANT" != "deepseek-agent" \]; then[\s\S]*FLOATBOAT_VERSION/);
-  assert.match(windowsMetadataStep, /if \[ "\$DESKTOP_VARIANT" != "deepseek-agent" \]; then[\s\S]*Floatboat-Setup/);
-  assert.match(verifyStep, /DeepSeek-only publishing must not generate Floatboat updater metadata/);
+  assert.match(macMetadataStep, /if \[ "\$DESKTOP_VARIANT" = "all" \] \|\| \[ "\$DESKTOP_VARIANT" = "floatboat" \]; then[\s\S]*FLOATBOAT_VERSION/);
+  assert.match(windowsMetadataStep, /if \[ "\$DESKTOP_VARIANT" = "all" \] \|\| \[ "\$DESKTOP_VARIANT" = "floatboat" \]; then[\s\S]*Floatboat-Setup/);
+  assert.match(verifyStep, /\$\{DESKTOP_VARIANT\}-only publishing must not generate Floatboat updater metadata/);
 });
 
 test('macOS 发布打包会在外部签名或公证瞬时失败时进行三轮有界重试', () => {
@@ -135,21 +145,14 @@ test('macOS 发布打包会在外部签名或公证瞬时失败时进行三轮�
   }
 });
 
-test('通用 Linux 固定只构建 Floatboat amd64 与 arm64', () => {
+test('通用 Linux 只构建 Floatboat 与国内包的 amd64 和 arm64', () => {
   const workflow = fs.readFileSync(workflowPath, 'utf8');
-  const scopeStep = readNamedStep(workflow, 'Resolve release scope');
   const job = readNamedJob(workflow, 'build-linux');
-  const buildStep = readNamedStep(job, 'Build and package Floatboat (Linux ${{ matrix.arch }})');
-  const matrixMatch = /linux_matrix='([^']+)'/.exec(scopeStep);
+  const buildStep = readNamedStep(job, 'Build and package ${{ matrix.display_name }} (Linux ${{ matrix.arch }})');
 
-  assert.ok(matrixMatch, 'Resolve release scope 必须声明独立的 Floatboat Linux matrix');
-  assert.deepEqual(JSON.parse(matrixMatch[1]).include, [
-    { variant: 'floatboat', display_name: 'Floatboat', artifact_base: 'Floatboat', app_name: 'Floatboat', arch: 'x64', debArch: 'amd64', runner: 'ubuntu-latest' },
-    { variant: 'floatboat', display_name: 'Floatboat', artifact_base: 'Floatboat', app_name: 'Floatboat', arch: 'arm64', debArch: 'arm64', runner: 'ubuntu-24.04-arm' },
-  ]);
   assert.match(job, /needs\.prepare\.outputs\.desktop_variant != 'deepseek-agent'/);
   assert.match(job, /needs\.prepare\.outputs\.linux_package == 'deb-and-uos'/);
-  assert.doesNotMatch(job, /Floatboat-DeepSeek|deepseek_version|matrix\.variant ==/);
+  assert.doesNotMatch(job, /Floatboat-DeepSeek|deepseek_version/);
   assert.match(buildStep, /run: pnpm run forge:make:linux:deb --platform linux --arch \$\{\{ matrix\.arch \}\}\n/);
   assert.doesNotMatch(buildStep, /run: pnpm run [^\n]* -- /);
   assert.doesNotMatch(buildStep, /@electron-forge\/maker-/);
@@ -267,7 +270,7 @@ test('测试版本只构建 macOS arm64 与 Windows x64，不构建 macOS x64', 
   assert.match(macX64Job, /if: [^\n]*needs\.prepare\.outputs\.is_test != 'true'/);
   assert.match(uploadJob, /is_test == 'true' &&\s*needs\.prepare\.outputs\.package_set == 'app' &&\s*\(!contains\(inputs\.platforms, 'macos'\) \|\| needs\.build-macos-arm64\.result == 'success'\) &&/);
   assert.doesNotMatch(uploadJob, /for mac_arch in arm64 x64/);
-  assert.match(uploadJob, /Floatboat macOS arm64 test DMG/);
+  assert.match(uploadJob, /\$\{test_base\} macOS arm64 test DMG/);
   assert.doesNotMatch(uploadJob, /macOS x64 test DMG/);
 });
 
@@ -329,6 +332,8 @@ test('Floatboat-only 飞书通知只列 Floatboat 制品并隐藏 DeepSeek 版�
   const notifyStep = readNamedStep(workflow, 'Send Feishu notification');
 
   assert.match(notifyStep, /has_floatboat = desktop_variant in \("all", "floatboat"\)/);
+  assert.match(notifyStep, /has_cn = bool\(cn_version\) and desktop_variant in \("all", "floatboat-cn"\)/);
+  assert.match(notifyStep, /if has_cn:[\s\S]*Floatboat-CN-\{cn_version\}-arm64\.dmg/);
   assert.match(notifyStep, /has_deepseek = desktop_variant in \("all", "deepseek-agent"\)/);
   assert.match(notifyStep, /if has_floatboat:[\s\S]*Floatboat-\{floatboat_version\}-arm64\.dmg/);
   assert.match(notifyStep, /if has_deepseek:[\s\S]*Floatboat-DeepSeek-Agent-\{deepseek_version\}-arm64\.dmg/);
@@ -629,8 +634,9 @@ test('force_update 只允许正式 stable，并把各变体版本写成 minVersi
     const step = readNamedStep(workflow, stepName);
     assert.match(step, /FORCE_UPDATE: \$\{\{ inputs\.force_update \}\}/);
     assert.match(step, /min_version_args "\$FLOATBOAT_VERSION"/);
+    assert.match(step, /min_version_args "\$CN_VERSION"/);
     assert.match(step, /min_version_args "\$DEEPSEEK_VERSION"/);
-    assert.equal((step.match(/generate-latest-yml\.sh --platform [^\n]*\$\{extra\[@\]\+"\$\{extra\[@\]\}"\}/g) || []).length, 2);
+    assert.equal((step.match(/generate-latest-yml\.sh --platform [^\n]*\$\{extra\[@\]\+"\$\{extra\[@\]\}"\}/g) || []).length, 3);
   }
 
   const verifyStep = readNamedStep(workflow, 'Verify generated update metadata');
@@ -652,4 +658,16 @@ test('force_update 的 minVersion 参数在开关关闭时为空、打开时等�
   const on = run('true');
   assert.equal(on.status, 0, on.stderr);
   assert.equal(on.stdout, '[--min-version][0.8.1]');
+});
+
+test('国内包的 macOS 签名和公证只用 APPLE_CN_*，缺少时不回退到 Floatboat 的证书', () => {
+  const workflow = fs.readFileSync(workflowPath, 'utf8');
+  for (const name of ['build-macos-arm64', 'build-macos-x64']) {
+    const job = readNamedJob(workflow, name);
+    assert.doesNotMatch(job, /secrets\.APPLE_/, name);
+    for (const key of ['CERTIFICATE', 'CERTIFICATE_PASSWORD', 'IDENTITY', 'ID', 'APP_SPECIFIC_PASSWORD', 'TEAM_ID']) {
+      const selected = `secrets[matrix.variant == 'floatboat-cn' && 'APPLE_CN_${key}' || 'APPLE_${key}']`;
+      assert.equal(job.split(selected).length - 1, 2, `${name}/${key}`);
+    }
+  }
 });

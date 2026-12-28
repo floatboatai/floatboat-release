@@ -229,7 +229,7 @@ function verifyUpdateMetadata(options) {
     if (parsedPayload.version !== options.baseVersion) {
       fail(`release note 基础版本不匹配：期望 ${options.baseVersion}，实际 ${parsedPayload.version}`);
     }
-    const normalizedMetadataVersion = String(metadata.version).replace(/-deepseek$/, '');
+    const normalizedMetadataVersion = String(metadata.version).replace(/-(?:deepseek|cn)$/, '');
     if (normalizedMetadataVersion !== options.baseVersion) {
       fail(`元数据应用版本无法规范化为基础版本：${metadata.version} -> ${normalizedMetadataVersion}`);
     }

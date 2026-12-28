@@ -25,6 +25,9 @@ case "$DESKTOP_VARIANT" in
     require_env FLOATBOAT_VERSION
     require_env DEEPSEEK_VERSION
     ;;
+  floatboat-cn)
+    require_env CN_VERSION
+    ;;
   deepseek-agent)
     require_env DEEPSEEK_VERSION
     ;;
@@ -33,6 +36,13 @@ case "$DESKTOP_VARIANT" in
     exit 1
     ;;
 esac
+
+# all 且 CN_VERSION 为空：Desktop 源码还没有国内包，准备阶段已跳过它，国内包 feed 保持原样。
+CN_VERSION="${CN_VERSION:-}"
+publishes_variant() {
+  if [ "$1" = "floatboat-cn" ] && [ -z "$CN_VERSION" ]; then return 1; fi
+  [ "$DESKTOP_VARIANT" = "all" ] || [ "$DESKTOP_VARIANT" = "$1" ]
+}
 
 SCRIPT_DIR="$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)"
 WORKSPACE_ROOT="${GITHUB_WORKSPACE:-$(pwd)}"
@@ -105,6 +115,41 @@ append_floatboat_release() {
   )
 }
 
+append_cn_release() {
+  artifact_files+=(
+    "${ARTIFACT_DIR}/Floatboat-CN-${CN_VERSION}-arm64.dmg"
+    "${ARTIFACT_DIR}/Floatboat-CN-${CN_VERSION}-x64.dmg"
+    "${ARTIFACT_DIR}/Floatboat-CN-Setup-${CN_VERSION}-x64.exe"
+    "${ARTIFACT_DIR}/Floatboat-CN-${CN_VERSION}-arm64.zip"
+    "${ARTIFACT_DIR}/Floatboat-CN-${CN_VERSION}-x64.zip"
+  )
+  artifact_keys+=(
+    "floatboat-cn/Floatboat-CN-${CN_VERSION}-arm64.dmg"
+    "floatboat-cn/Floatboat-CN-${CN_VERSION}-x64.dmg"
+    "floatboat-cn/Floatboat-CN-Setup-${CN_VERSION}-x64.exe"
+    "floatboat-cn/Floatboat-CN-${CN_VERSION}-arm64.zip"
+    "floatboat-cn/Floatboat-CN-${CN_VERSION}-x64.zip"
+  )
+  if [ "$LINUX_DEB_ENABLED" = "true" ]; then
+    artifact_files+=(
+      "${ARTIFACT_DIR}/Floatboat-CN-${CN_VERSION}-amd64.deb"
+      "${ARTIFACT_DIR}/Floatboat-CN-${CN_VERSION}-arm64.deb"
+    )
+    artifact_keys+=(
+      "floatboat-cn/Floatboat-CN-${CN_VERSION}-amd64.deb"
+      "floatboat-cn/Floatboat-CN-${CN_VERSION}-arm64.deb"
+    )
+  fi
+  metadata_files+=(
+    "${METADATA_ROOT}/floatboat-cn/floatboat-cn-mac.yml"
+    "${METADATA_ROOT}/floatboat-cn/floatboat-cn.yml"
+  )
+  metadata_keys+=(
+    "floatboat-cn/floatboat-cn-mac.yml"
+    "floatboat-cn/floatboat-cn.yml"
+  )
+}
+
 append_deepseek_release() {
   artifact_files+=(
     "${ARTIFACT_DIR}/Floatboat-DeepSeek-Agent-${DEEPSEEK_VERSION}-arm64.dmg"
@@ -130,10 +175,9 @@ append_deepseek_release() {
   )
 }
 
-if [ "$DESKTOP_VARIANT" = "all" ]; then
-  append_floatboat_release
-fi
-append_deepseek_release
+if publishes_variant floatboat; then append_floatboat_release; fi
+if publishes_variant floatboat-cn; then append_cn_release; fi
+if publishes_variant deepseek-agent; then append_deepseek_release; fi
 
 required_files=("${artifact_files[@]}" "${metadata_files[@]}" "$METADATA_VERIFIER")
 if [ "$RELEASE_NOTES_ENABLED" = "true" ]; then
@@ -155,7 +199,7 @@ verify_metadata_set() {
   else
     release_note_args=(--forbid-release-notes)
   fi
-  if [ "$DESKTOP_VARIANT" = "all" ]; then
+  if publishes_variant floatboat; then
     node "$METADATA_VERIFIER" \
       --metadata "${metadata_root}/latest-mac.yml" \
       --artifact-dir "$ARTIFACT_DIR" \
@@ -172,21 +216,40 @@ verify_metadata_set() {
       --expected-artifact "Floatboat-Setup-${FLOATBOAT_VERSION}-x64.exe" \
       "${release_note_args[@]}"
   fi
-  node "$METADATA_VERIFIER" \
-    --metadata "${metadata_root}/deepseek-agent/deepseek-agent-mac.yml" \
-    --artifact-dir "$ARTIFACT_DIR" \
-    --release-version "$DEEPSEEK_VERSION" \
-    --expected-artifact "Floatboat-DeepSeek-Agent-${DEEPSEEK_VERSION}-arm64.dmg" \
-    --expected-artifact "Floatboat-DeepSeek-Agent-${DEEPSEEK_VERSION}-x64.dmg" \
-    --expected-artifact "Floatboat-DeepSeek-Agent-${DEEPSEEK_VERSION}-arm64.zip" \
-    --expected-artifact "Floatboat-DeepSeek-Agent-${DEEPSEEK_VERSION}-x64.zip" \
-    "${release_note_args[@]}"
-  node "$METADATA_VERIFIER" \
-    --metadata "${metadata_root}/deepseek-agent/deepseek-agent.yml" \
-    --artifact-dir "$ARTIFACT_DIR" \
-    --release-version "$DEEPSEEK_VERSION" \
-    --expected-artifact "Floatboat-DeepSeek-Agent-Setup-${DEEPSEEK_VERSION}-x64.exe" \
-    "${release_note_args[@]}"
+  if publishes_variant floatboat-cn; then
+    node "$METADATA_VERIFIER" \
+      --metadata "${metadata_root}/floatboat-cn/floatboat-cn-mac.yml" \
+      --artifact-dir "$ARTIFACT_DIR" \
+      --release-version "$CN_VERSION" \
+      --expected-artifact "Floatboat-CN-${CN_VERSION}-arm64.dmg" \
+      --expected-artifact "Floatboat-CN-${CN_VERSION}-x64.dmg" \
+      --expected-artifact "Floatboat-CN-${CN_VERSION}-arm64.zip" \
+      --expected-artifact "Floatboat-CN-${CN_VERSION}-x64.zip" \
+      "${release_note_args[@]}"
+    node "$METADATA_VERIFIER" \
+      --metadata "${metadata_root}/floatboat-cn/floatboat-cn.yml" \
+      --artifact-dir "$ARTIFACT_DIR" \
+      --release-version "$CN_VERSION" \
+      --expected-artifact "Floatboat-CN-Setup-${CN_VERSION}-x64.exe" \
+      "${release_note_args[@]}"
+  fi
+  if publishes_variant deepseek-agent; then
+    node "$METADATA_VERIFIER" \
+      --metadata "${metadata_root}/deepseek-agent/deepseek-agent-mac.yml" \
+      --artifact-dir "$ARTIFACT_DIR" \
+      --release-version "$DEEPSEEK_VERSION" \
+      --expected-artifact "Floatboat-DeepSeek-Agent-${DEEPSEEK_VERSION}-arm64.dmg" \
+      --expected-artifact "Floatboat-DeepSeek-Agent-${DEEPSEEK_VERSION}-x64.dmg" \
+      --expected-artifact "Floatboat-DeepSeek-Agent-${DEEPSEEK_VERSION}-arm64.zip" \
+      --expected-artifact "Floatboat-DeepSeek-Agent-${DEEPSEEK_VERSION}-x64.zip" \
+      "${release_note_args[@]}"
+    node "$METADATA_VERIFIER" \
+      --metadata "${metadata_root}/deepseek-agent/deepseek-agent.yml" \
+      --artifact-dir "$ARTIFACT_DIR" \
+      --release-version "$DEEPSEEK_VERSION" \
+      --expected-artifact "Floatboat-DeepSeek-Agent-Setup-${DEEPSEEK_VERSION}-x64.exe" \
+      "${release_note_args[@]}"
+  fi
 }
 
 echo "🔎 Rechecking ${#metadata_files[@]} local updater metadata files before S3 mutation"
@@ -266,7 +329,7 @@ echo "♻️ Invalidating CloudFront and waiting for completion"
 if [ "$DESKTOP_VARIANT" = "all" ]; then
   invalidation_paths=("/*")
 else
-  invalidation_paths=("/deepseek-agent/*")
+  invalidation_paths=("/${DESKTOP_VARIANT}/*")
 fi
 invalidation=$(aws cloudfront create-invalidation \
   --distribution-id "$CLOUDFRONT_DISTRIBUTION_ID" \
@@ -296,7 +359,7 @@ curl_common=(
 )
 
 published_metadata_root=$(mktemp -d)
-mkdir -p "${published_metadata_root}/deepseek-agent"
+mkdir -p "${published_metadata_root}/floatboat-cn" "${published_metadata_root}/deepseek-agent"
 
 download_published_metadata() {
   local index
@@ -351,8 +414,11 @@ for index in "${!artifact_files[@]}"; do
   verify_cdn_artifact "${artifact_files[$index]}" "${artifact_keys[$index]}"
 done
 
-if [ "$DESKTOP_VARIANT" = "all" ]; then
-  echo "✅ Floatboat and DeepSeek stable updater feeds are published and externally readable"
-else
-  echo "✅ DeepSeek stable updater feed is published and externally readable; Floatboat feed was untouched"
-fi
+case "$DESKTOP_VARIANT" in
+  all)
+    if [ -z "$CN_VERSION" ]; then echo "ℹ️ Floatboat CN was not built from this source; its feed was untouched"; fi
+    echo "✅ Floatboat${CN_VERSION:+, Floatboat CN} and DeepSeek stable updater feeds are published and externally readable"
+    ;;
+  floatboat-cn) echo "✅ Floatboat CN stable updater feed is published and externally readable; Floatboat and DeepSeek feeds were untouched" ;;
+  *) echo "✅ DeepSeek stable updater feed is published and externally readable; Floatboat feed was untouched" ;;
+esac
