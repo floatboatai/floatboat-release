@@ -108,6 +108,11 @@ on:
         required: false
         default: false
         type: boolean
+      cn_rc_sync_site:
+        description: "cn_rc_live 时是否立即写入官网国内下载地址；关闭则只发布安装包，验证后再手动切换"
+        required: false
+        default: true
+        type: boolean
       upload_uos_store:
         description: "Prepare verified UOS downloads for upload and review submission from Workbench"
         required: false
@@ -178,6 +183,7 @@ jobs:
           INPUT_NOTIFY_ONLY: ${{ inputs.notify_only }}
           INPUT_FORCE_UPDATE: ${{ inputs.force_update }}
           INPUT_CN_RC_LIVE: ${{ inputs.cn_rc_live == true }}
+          INPUT_CN_RC_SYNC_SITE: ${{ inputs.cn_rc_sync_site == true }}
         run: |
           set -euo pipefail
 
@@ -187,7 +193,11 @@ jobs:
               echo "::error::cn_rc_live requires desktop_variant=floatboat-cn, is_rc=true and notify_only=false"
               exit 1
             fi
-            echo "::notice::cn_rc_live: this RC will be served to mainland China visitors on the website"
+            if [ "${INPUT_CN_RC_SYNC_SITE:-true}" = "true" ]; then
+              echo "::notice::cn_rc_live: this RC will be served to mainland China visitors on the website"
+            else
+              echo "::notice::cn_rc_live: installers will be published without changing website download URLs"
+            fi
           fi
 
           # 强制更新只用于正式 stable app 发布：minVersion 写进根 feed 与 DeepSeek feed，RC/test/launcher 不接受。
@@ -4335,7 +4345,7 @@ jobs:
           exit 1
 
       - name: Sync Floatboat CN website installer URLs
-        if: (inputs.is_rc == false || inputs.cn_rc_live == true) && inputs.build_profile == 'release' && needs.prepare.outputs.is_test != 'true' && needs.prepare.outputs.package_set != 'launcher' && needs.prepare.outputs.cn_version != '' && (needs.prepare.outputs.desktop_variant == 'all' || needs.prepare.outputs.desktop_variant == 'floatboat-cn')
+        if: (inputs.is_rc == false || (inputs.cn_rc_live == true && inputs.cn_rc_sync_site == true)) && inputs.build_profile == 'release' && needs.prepare.outputs.is_test != 'true' && needs.prepare.outputs.package_set != 'launcher' && needs.prepare.outputs.cn_version != '' && (needs.prepare.outputs.desktop_variant == 'all' || needs.prepare.outputs.desktop_variant == 'floatboat-cn')
         shell: bash
         env:
           # 国内包地址写在同一个官网后台；官网按访客 IP 决定给国内包还是全球包。
@@ -4496,6 +4506,7 @@ jobs:
           linux_package = "${{ needs.prepare.outputs.linux_package }}"
           is_rc = "${{ inputs.is_rc }}" == "true"
           cn_rc_live = "${{ inputs.cn_rc_live }}" == "true"
+          cn_rc_sync_site = "${{ inputs.cn_rc_sync_site }}" == "true"
           prev_tag = "${{ needs.prepare.outputs.prev_tag }}"
 
           macos_arm64 = "${{ needs.build-macos-arm64.result }}" or "skipped"
@@ -4631,6 +4642,8 @@ jobs:
           if has_cn and is_rc:
               cn_feed_note = (
                   "国内包 RC 临时上线：官网国内下载地址指向本版本，不写入自动更新 feed。"
+                  if cn_rc_live and cn_rc_sync_site
+                  else "国内包 RC 待验证：安装包已发布，官网国内下载地址尚未切换，不写入自动更新 feed。"
                   if cn_rc_live
                   else "国内包 RC 只提供手动下载，不写入自动更新 feed，也不修改官网下载地址。"
               )

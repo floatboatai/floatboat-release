@@ -307,7 +307,7 @@ test('国内包 RC 只发 macOS arm64、Windows 和通用 Linux，不写 feed、
 
 test('国内包 RC 临时上线必须显式开启，要求 macOS x64 并同步官网，仍不写 feed', () => {
   const scope = readStep('prepare', 'Resolve release scope');
-  const base = { version: '0.6.7-rc.1', desktop_variant: 'floatboat-cn', is_rc: true, linux_package: 'deb', cn_rc_live: true };
+  const base = { version: '0.6.7-rc.1', desktop_variant: 'floatboat-cn', is_rc: true, linux_package: 'deb', cn_rc_live: true, cn_rc_sync_site: true };
   assert.equal(runStep(scope, context(base)).status, 0);
   for (const overrides of [
     { is_rc: false, version: '0.6.7' }, { is_rc: false, version: '0.6.7-test.1' }, { desktop_variant: 'floatboat', linux_package: 'auto' },
@@ -325,7 +325,13 @@ test('国内包 RC 临时上线必须显式开启，要求 macOS x64 并同步�
   const publish = readStep('upload', 'Publish and verify Floatboat CN RC installers');
   assert.equal(condition(publish, ctx), true);
   assert.equal(stepEnvironment(publish, ctx).CN_RC_LIVE, 'true');
-  assert.equal(condition(readStep('upload', 'Sync Floatboat CN website installer URLs'), ctx), true);
+  const sync = readStep('upload', 'Sync Floatboat CN website installer URLs');
+  assert.equal(condition(sync, ctx), true);
+  // 先验证再上线：安装包照常发布，官网地址不动。
+  const held = { ...ctx, inputs: { ...ctx.inputs, cn_rc_sync_site: false } };
+  assert.equal(condition(publish, held), true);
+  assert.equal(stepEnvironment(publish, held).CN_RC_LIVE, 'true');
+  assert.equal(condition(sync, held), false);
   assert.ok(workflow.indexOf('- name: Publish and verify Floatboat CN RC installers') < workflow.indexOf('- name: Sync Floatboat CN website installer URLs'));
   for (const name of ['Publish and verify internal RC updater', 'Publish and verify stable updater feeds',
     'Sync Floatboat website installer URLs', 'Sync DeepSeek Agent website installer URLs']) {
