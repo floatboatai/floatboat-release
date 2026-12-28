@@ -47,6 +47,7 @@ on:
         options:
           - "all"
           - "floatboat"
+          - "floatboat-cn"
           - "deepseek-agent"
       is_rc:
         description: "Is this a Release Candidate?"
@@ -148,6 +149,7 @@ jobs:
       source_release_tag: ${{ steps.source.outputs.release_tag }}
       floatboat_version: ${{ steps.desktop_versions.outputs.floatboat_version }}
       deepseek_version: ${{ steps.desktop_versions.outputs.deepseek_version }}
+      cn_version: ${{ steps.desktop_versions.outputs.cn_version }}
       changelog_file: ${{ steps.changelog.outputs.changelog_file }}
       prev_tag: ${{ steps.changelog.outputs.prev_tag }}
       release_notes_enabled: ${{ steps.release_notes.outputs.enabled }}
@@ -219,7 +221,10 @@ jobs:
             is_test=true
             [ "$INPUT_IS_RC" = "false" ] || { echo "::error::test versions require is_rc=false"; exit 1; }
             [ "$INPUT_BUILD_PROFILE" = "release" ] || { echo "::error::test versions require build_profile=release to keep signing and production environment"; exit 1; }
-            [ "$INPUT_DESKTOP_VARIANT" = "floatboat" ] || { echo "::error::test versions require desktop_variant=floatboat"; exit 1; }
+            case "$INPUT_DESKTOP_VARIANT" in
+              floatboat|floatboat-cn) ;;
+              *) echo "::error::test versions require desktop_variant=floatboat or floatboat-cn"; exit 1 ;;
+            esac
             case "$INPUT_PLATFORMS" in
               "macos"|"windows"|"linux"|"macos,windows"|"macos,windows,linux") ;;
               *) echo "::error::test versions require a supported platforms selection"; exit 1 ;;
@@ -275,7 +280,26 @@ jobs:
               ;;
             all)
               release_tag="v${INPUT_VERSION}"
-              desktop_matrix='{"include":[{"variant":"floatboat","display_name":"Floatboat","artifact_base":"Floatboat","app_name":"Floatboat"},{"variant":"deepseek-agent","display_name":"Floatboat DeepSeek Agent","artifact_base":"Floatboat-DeepSeek-Agent","app_name":"Floatboat DeepSeek Agent"}]}'
+              desktop_matrix='{"include":[{"variant":"floatboat","display_name":"Floatboat","artifact_base":"Floatboat","app_name":"Floatboat"},{"variant":"floatboat-cn","display_name":"Floatboat CN","artifact_base":"Floatboat-CN","app_name":"Floatboat"},{"variant":"deepseek-agent","display_name":"Floatboat DeepSeek Agent","artifact_base":"Floatboat-DeepSeek-Agent","app_name":"Floatboat DeepSeek Agent"}]}'
+              ;;
+            floatboat-cn)
+              # 国内包与 Floatboat 是同一个应用身份，只发布 macOS / Windows；Linux 与 UOS 仍由 Floatboat 提供。
+              if [ "$INPUT_BUILD_PROFILE" != "release" ]; then
+                echo "::error::Floatboat CN publishing is restricted to release-profile builds"
+                exit 1
+              fi
+              if [[ ",$INPUT_PLATFORMS," == *,linux,* ]]; then
+                echo "::error::Floatboat CN does not support Linux"
+                exit 1
+              fi
+              if [ "$is_test" = "true" ]; then
+                release_tag="test-cn-v${INPUT_VERSION}"
+              else
+                [ "$INPUT_PLATFORMS" = "macos,windows" ] || { echo "::error::Floatboat CN official publishing requires exactly macos,windows"; exit 1; }
+                [ "$INPUT_PROMOTE_MERGED_BUGS" != "true" ] || { echo "::error::Floatboat CN-only publishing must not promote the shared Floatboat bug queue"; exit 1; }
+                release_tag="cn-v${INPUT_VERSION}"
+              fi
+              desktop_matrix='{"include":[{"variant":"floatboat-cn","display_name":"Floatboat CN","artifact_base":"Floatboat-CN","app_name":"Floatboat"}]}'
               ;;
             deepseek-agent)
               if [ "$INPUT_IS_RC" != "false" ] || [ "$INPUT_BUILD_PROFILE" != "release" ]; then
@@ -324,7 +348,7 @@ jobs:
           if [ "$package_set" = "auto" ]; then
             if [ "${{ steps.release_scope.outputs.is_test }}" = "true" ]; then
               package_set="app"
-            elif [ "${{ steps.release_scope.outputs.desktop_variant }}" = "deepseek-agent" ]; then
+            elif [ "${{ steps.release_scope.outputs.desktop_variant }}" = "deepseek-agent" ] || [ "${{ steps.release_scope.outputs.desktop_variant }}" = "floatboat-cn" ]; then
               package_set="app"
             elif [ "${{ inputs.build_profile }}" != "release" ]; then
               package_set="app"
@@ -334,6 +358,10 @@ jobs:
           fi
           if [ "${{ steps.release_scope.outputs.desktop_variant }}" = "deepseek-agent" ] && [ "$package_set" != "app" ]; then
             echo "::error::DeepSeek-only publishing requires package_set=app"
+            exit 1
+          fi
+          if [ "${{ steps.release_scope.outputs.desktop_variant }}" = "floatboat-cn" ] && [ "$package_set" != "app" ]; then
+            echo "::error::Floatboat CN-only publishing requires package_set=app"
             exit 1
           fi
           if [ "${{ inputs.is_rc }}" = "true" ] && [ "$package_set" != "app" ]; then
@@ -430,6 +458,7 @@ jobs:
         id: desktop_versions
         env:
           INPUT_VERSION: ${{ steps.release_scope.outputs.uos_desktop_version || inputs.version }}
+          DESKTOP_VARIANT: ${{ steps.release_scope.outputs.desktop_variant }}
         run: |
           node <<'NODE'
           const fs = require('node:fs');
@@ -446,12 +475,25 @@ jobs:
 
           const floatboatVersion = deriveDesktopVariantVersion(inputVersion, 'floatboat');
           const deepseekVersion = deriveDesktopVariantVersion(inputVersion, 'deepseek-agent');
+          // 旧源码没有国内包变体：不发国内包时照常发布，要发国内包时在构建前明确失败，
+          // 避免版本回退成 Floatboat 而把全球包当成国内包发布。
+          let cnVersion = '';
+          try {
+            const derived = deriveDesktopVariantVersion(inputVersion, 'floatboat-cn');
+            if (parseDesktopReleaseVersion(derived).variant === 'floatboat-cn') cnVersion = derived;
+          } catch {
+            cnVersion = '';
+          }
+          if (!cnVersion && ['all', 'floatboat-cn'].includes(process.env.DESKTOP_VARIANT)) {
+            throw new Error('Desktop 源码不支持国内包（floatboat-cn），请改用已包含该变体的 repo_ref');
+          }
           fs.appendFileSync(
             process.env.GITHUB_OUTPUT,
-            `floatboat_version=${floatboatVersion}\ndeepseek_version=${deepseekVersion}\n`,
+            `floatboat_version=${floatboatVersion}\ndeepseek_version=${deepseekVersion}\ncn_version=${cnVersion}\n`,
           );
           console.log(`Floatboat version: ${floatboatVersion}`);
           console.log(`DeepSeek version: ${deepseekVersion}`);
+          console.log(`Floatboat CN version: ${cnVersion || 'unsupported by source'}`);
           NODE
 
       - name: Generate canonical release notes payload
@@ -578,7 +620,7 @@ jobs:
 
       - name: Inject version into package.json
         env:
-          VERSION: ${{ steps.release_scope.outputs.desktop_variant == 'deepseek-agent' && steps.desktop_versions.outputs.deepseek_version || steps.desktop_versions.outputs.floatboat_version }}
+          VERSION: ${{ steps.release_scope.outputs.desktop_variant == 'deepseek-agent' && steps.desktop_versions.outputs.deepseek_version || steps.release_scope.outputs.desktop_variant == 'floatboat-cn' && steps.desktop_versions.outputs.cn_version || steps.desktop_versions.outputs.floatboat_version }}
         run: |
           node <<'NODE'
           const fs = require('node:fs');
@@ -619,6 +661,8 @@ jobs:
             # Official release: find previous official release
             if [ "$DESKTOP_VARIANT" = "deepseek-agent" ]; then
               PREV_TAG=$(git tag --sort=-v:refname | grep -E '^deepseek-v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^${CURRENT_TAG}$" | head -1)
+            elif [ "$DESKTOP_VARIANT" = "floatboat-cn" ]; then
+              PREV_TAG=$(git tag --sort=-v:refname | grep -E '^cn-v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^${CURRENT_TAG}$" | head -1)
             else
               PREV_TAG=$(git tag --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -v "^${CURRENT_TAG}$" | head -1)
             fi
@@ -746,7 +790,7 @@ jobs:
 
       - name: Inject variant version into package.json
         env:
-          VERSION: ${{ matrix.variant == 'deepseek-agent' && needs.prepare.outputs.deepseek_version || needs.prepare.outputs.floatboat_version }}
+          VERSION: ${{ matrix.variant == 'deepseek-agent' && needs.prepare.outputs.deepseek_version || matrix.variant == 'floatboat-cn' && needs.prepare.outputs.cn_version || needs.prepare.outputs.floatboat_version }}
         run: |
           node <<'NODE'
           const fs = require('node:fs');
@@ -1054,7 +1098,7 @@ jobs:
       - name: Collect arm64 production artifacts
         shell: bash
         env:
-          VERSION: ${{ matrix.variant == 'deepseek-agent' && needs.prepare.outputs.deepseek_version || needs.prepare.outputs.floatboat_version }}
+          VERSION: ${{ matrix.variant == 'deepseek-agent' && needs.prepare.outputs.deepseek_version || matrix.variant == 'floatboat-cn' && needs.prepare.outputs.cn_version || needs.prepare.outputs.floatboat_version }}
           ARTIFACT_BASE: ${{ matrix.artifact_base }}
         run: |
           set -euo pipefail
@@ -1155,7 +1199,7 @@ jobs:
 
       - name: Inject variant version into package.json
         env:
-          VERSION: ${{ matrix.variant == 'deepseek-agent' && needs.prepare.outputs.deepseek_version || needs.prepare.outputs.floatboat_version }}
+          VERSION: ${{ matrix.variant == 'deepseek-agent' && needs.prepare.outputs.deepseek_version || matrix.variant == 'floatboat-cn' && needs.prepare.outputs.cn_version || needs.prepare.outputs.floatboat_version }}
         run: |
           node <<'NODE'
           const fs = require('node:fs');
@@ -1463,7 +1507,7 @@ jobs:
       - name: Collect x64 production artifacts
         shell: bash
         env:
-          VERSION: ${{ matrix.variant == 'deepseek-agent' && needs.prepare.outputs.deepseek_version || needs.prepare.outputs.floatboat_version }}
+          VERSION: ${{ matrix.variant == 'deepseek-agent' && needs.prepare.outputs.deepseek_version || matrix.variant == 'floatboat-cn' && needs.prepare.outputs.cn_version || needs.prepare.outputs.floatboat_version }}
           ARTIFACT_BASE: ${{ matrix.artifact_base }}
         run: |
           set -euo pipefail
@@ -1564,7 +1608,7 @@ jobs:
       - name: Inject variant version into package.json
         shell: bash
         env:
-          VERSION: ${{ matrix.variant == 'deepseek-agent' && needs.prepare.outputs.deepseek_version || needs.prepare.outputs.floatboat_version }}
+          VERSION: ${{ matrix.variant == 'deepseek-agent' && needs.prepare.outputs.deepseek_version || matrix.variant == 'floatboat-cn' && needs.prepare.outputs.cn_version || needs.prepare.outputs.floatboat_version }}
         run: |
           node <<'NODE'
           const fs = require('node:fs');
@@ -1849,7 +1893,7 @@ jobs:
       - name: Collect production Windows artifact
         shell: bash
         env:
-          VERSION: ${{ matrix.variant == 'deepseek-agent' && needs.prepare.outputs.deepseek_version || needs.prepare.outputs.floatboat_version }}
+          VERSION: ${{ matrix.variant == 'deepseek-agent' && needs.prepare.outputs.deepseek_version || matrix.variant == 'floatboat-cn' && needs.prepare.outputs.cn_version || needs.prepare.outputs.floatboat_version }}
           ARTIFACT_BASE: ${{ matrix.artifact_base }}
         run: |
           set -euo pipefail
@@ -1869,7 +1913,7 @@ jobs:
         if: inputs.build_profile == 'release'
         shell: pwsh
         env:
-          VERSION: ${{ matrix.variant == 'deepseek-agent' && needs.prepare.outputs.deepseek_version || needs.prepare.outputs.floatboat_version }}
+          VERSION: ${{ matrix.variant == 'deepseek-agent' && needs.prepare.outputs.deepseek_version || matrix.variant == 'floatboat-cn' && needs.prepare.outputs.cn_version || needs.prepare.outputs.floatboat_version }}
           ARTIFACT_BASE: ${{ matrix.artifact_base }}
         run: |
           $installer = "dist/windows/$env:ARTIFACT_BASE-Setup-$env:VERSION-x64.exe"
@@ -1907,7 +1951,7 @@ jobs:
     name: Build Floatboat Linux (${{ matrix.arch }})
     needs: prepare
     runs-on: ${{ matrix.runner }}
-    if: inputs.notify_only == false && (needs.prepare.outputs.linux_package == 'deb' || needs.prepare.outputs.linux_package == 'deb-and-uos') && needs.prepare.outputs.desktop_variant != 'deepseek-agent' && needs.prepare.outputs.package_set != 'launcher' && contains(inputs.platforms, 'linux')
+    if: inputs.notify_only == false && (needs.prepare.outputs.linux_package == 'deb' || needs.prepare.outputs.linux_package == 'deb-and-uos') && needs.prepare.outputs.desktop_variant != 'deepseek-agent' && needs.prepare.outputs.desktop_variant != 'floatboat-cn' && needs.prepare.outputs.package_set != 'launcher' && contains(inputs.platforms, 'linux')
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.linux_matrix) }}
@@ -2150,7 +2194,7 @@ jobs:
     name: Build Floatboat UOS Linux (${{ matrix.arch }})
     needs: prepare
     runs-on: ${{ matrix.runner }}
-    if: inputs.reuse_uos_run_id == '' && inputs.notify_only == false && (needs.prepare.outputs.linux_package == 'uos-floatboat' || needs.prepare.outputs.linux_package == 'deb-and-uos') && inputs.desktop_variant != 'deepseek-agent' && needs.prepare.outputs.package_set != 'launcher' && contains(inputs.platforms, 'linux')
+    if: inputs.reuse_uos_run_id == '' && inputs.notify_only == false && (needs.prepare.outputs.linux_package == 'uos-floatboat' || needs.prepare.outputs.linux_package == 'deb-and-uos') && inputs.desktop_variant != 'deepseek-agent' && inputs.desktop_variant != 'floatboat-cn' && needs.prepare.outputs.package_set != 'launcher' && contains(inputs.platforms, 'linux')
     strategy:
       fail-fast: false
       matrix:
@@ -2431,7 +2475,7 @@ jobs:
       needs.prepare.result == 'success' &&
       inputs.build_profile == 'release' &&
       (needs.prepare.outputs.linux_package == 'uos-floatboat' || needs.prepare.outputs.linux_package == 'deb-and-uos') &&
-      inputs.desktop_variant != 'deepseek-agent' &&
+      inputs.desktop_variant != 'deepseek-agent' && inputs.desktop_variant != 'floatboat-cn' &&
       needs.prepare.outputs.package_set != 'launcher' &&
       contains(inputs.platforms, 'linux') &&
       needs.build-linux-uos.result == 'success' &&
@@ -3388,6 +3432,7 @@ jobs:
           DESKTOP_VARIANT: ${{ needs.prepare.outputs.desktop_variant }}
           FLOATBOAT_VERSION: ${{ needs.prepare.outputs.floatboat_version }}
           DEEPSEEK_VERSION: ${{ needs.prepare.outputs.deepseek_version }}
+          CN_VERSION: ${{ needs.prepare.outputs.cn_version }}
           SOURCE_SHA: ${{ needs.prepare.outputs.source_sha }}
           MACOS_REQUESTED: ${{ contains(inputs.platforms, 'macos') }}
           WINDOWS_REQUESTED: ${{ contains(inputs.platforms, 'windows') }}
@@ -3414,15 +3459,21 @@ jobs:
             expected_zip=0
             expected_deb=0
             expected_uos=0
+            test_base="Floatboat"
+            test_version="$FLOATBOAT_VERSION"
+            if [ "$DESKTOP_VARIANT" = "floatboat-cn" ]; then
+              test_base="Floatboat-CN"
+              test_version="$CN_VERSION"
+            fi
             if [ "$MACOS_REQUESTED" = "true" ]; then
               # Test builds only ship macOS arm64; Intel x64 is reserved for official stable releases.
-              require_file "out/make/Floatboat-${FLOATBOAT_VERSION}-arm64.dmg" "Floatboat macOS arm64 test DMG"
-              require_file "out/make/Floatboat-${FLOATBOAT_VERSION}-arm64.zip" "Floatboat macOS arm64 test updater ZIP"
+              require_file "out/make/${test_base}-${test_version}-arm64.dmg" "${test_base} macOS arm64 test DMG"
+              require_file "out/make/${test_base}-${test_version}-arm64.zip" "${test_base} macOS arm64 test updater ZIP"
               expected_main=$((expected_main + 1))
               expected_zip=1
             fi
             if [ "$WINDOWS_REQUESTED" = "true" ]; then
-              require_file "out/make/Floatboat-Setup-${FLOATBOAT_VERSION}-x64.exe" "signed Floatboat Windows x64 test installer"
+              require_file "out/make/${test_base}-Setup-${test_version}-x64.exe" "signed ${test_base} Windows x64 test installer"
               expected_main=$((expected_main + 1))
             fi
             if [ "$LINUX_REQUESTED" = "true" ]; then
@@ -3454,7 +3505,7 @@ jobs:
             echo "✅ Selected test artifact set verified; no public release metadata will be generated."
             exit 0
           fi
-          if [ "$DESKTOP_VARIANT" != "deepseek-agent" ]; then
+          if [ "$DESKTOP_VARIANT" = "all" ] || [ "$DESKTOP_VARIANT" = "floatboat" ]; then
             require_file "out/make/Floatboat-${FLOATBOAT_VERSION}-arm64.dmg" "Floatboat macOS arm64 DMG"
             if [ "$INCLUDE_MACOS_X64" = "true" ]; then
               require_file "out/make/Floatboat-${FLOATBOAT_VERSION}-x64.dmg" "Floatboat macOS x64 DMG"
@@ -3466,7 +3517,15 @@ jobs:
             fi
           fi
 
-          if [ "$DESKTOP_VARIANT" != "floatboat" ]; then
+          if [ "$DESKTOP_VARIANT" = "all" ] || [ "$DESKTOP_VARIANT" = "floatboat-cn" ]; then
+            require_file "out/make/Floatboat-CN-${CN_VERSION}-arm64.dmg" "Floatboat CN macOS arm64 DMG"
+            require_file "out/make/Floatboat-CN-${CN_VERSION}-x64.dmg" "Floatboat CN macOS x64 DMG"
+            require_file "out/make/Floatboat-CN-Setup-${CN_VERSION}-x64.exe" "Floatboat CN Windows x64 installer"
+            require_file "out/make/Floatboat-CN-${CN_VERSION}-arm64.zip" "Floatboat CN macOS arm64 updater ZIP"
+            require_file "out/make/Floatboat-CN-${CN_VERSION}-x64.zip" "Floatboat CN macOS x64 updater ZIP"
+          fi
+
+          if [ "$DESKTOP_VARIANT" = "all" ] || [ "$DESKTOP_VARIANT" = "deepseek-agent" ]; then
             require_file "out/make/Floatboat-DeepSeek-Agent-${DEEPSEEK_VERSION}-arm64.dmg" "DeepSeek Agent macOS arm64 DMG"
             if [ "$INCLUDE_MACOS_X64" = "true" ]; then
               require_file "out/make/Floatboat-DeepSeek-Agent-${DEEPSEEK_VERSION}-x64.dmg" "DeepSeek Agent macOS x64 DMG"
@@ -3497,8 +3556,8 @@ jobs:
           main_installer_count=$(find out/make -maxdepth 1 -type f \( -name "*.dmg" -o -name "*.exe" \) | wc -l | tr -d ' ')
           updater_zip_count=$(find out/make -maxdepth 1 -type f -name "*.zip" | wc -l | tr -d ' ')
           if [ "$DESKTOP_VARIANT" = "all" ]; then
-            expected_main=6
-            expected_zip=4
+            expected_main=9
+            expected_zip=6
           elif [ "$DESKTOP_VARIANT" = "floatboat" ]; then
             if [ "$INCLUDE_MACOS_X64" = "true" ]; then expected_main=3; expected_zip=2; else expected_main=2; expected_zip=1; fi
           else
@@ -3517,12 +3576,17 @@ jobs:
             echo ""
             echo "| Variant | Platform | Arch | App version | Main installer |"
             echo "| --- | --- | --- | --- | --- |"
-            if [ "$DESKTOP_VARIANT" != "deepseek-agent" ]; then
+            if [ "$DESKTOP_VARIANT" = "all" ] || [ "$DESKTOP_VARIANT" = "floatboat" ]; then
               echo "| Floatboat | macOS | arm64 | \`${FLOATBOAT_VERSION}\` | \`Floatboat-${FLOATBOAT_VERSION}-arm64.dmg\` |"
               [ "$INCLUDE_MACOS_X64" != "true" ] || echo "| Floatboat | macOS | x64 | \`${FLOATBOAT_VERSION}\` | \`Floatboat-${FLOATBOAT_VERSION}-x64.dmg\` |"
               echo "| Floatboat | Windows | x64 | \`${FLOATBOAT_VERSION}\` | \`Floatboat-Setup-${FLOATBOAT_VERSION}-x64.exe\` |"
             fi
-            if [ "$DESKTOP_VARIANT" != "floatboat" ]; then
+            if [ "$DESKTOP_VARIANT" = "all" ] || [ "$DESKTOP_VARIANT" = "floatboat-cn" ]; then
+              echo "| Floatboat CN | macOS | arm64 | \`${CN_VERSION}\` | \`Floatboat-CN-${CN_VERSION}-arm64.dmg\` |"
+              echo "| Floatboat CN | macOS | x64 | \`${CN_VERSION}\` | \`Floatboat-CN-${CN_VERSION}-x64.dmg\` |"
+              echo "| Floatboat CN | Windows | x64 | \`${CN_VERSION}\` | \`Floatboat-CN-Setup-${CN_VERSION}-x64.exe\` |"
+            fi
+            if [ "$DESKTOP_VARIANT" = "all" ] || [ "$DESKTOP_VARIANT" = "deepseek-agent" ]; then
               echo "| Floatboat DeepSeek Agent | macOS | arm64 | \`${DEEPSEEK_VERSION}\` | \`Floatboat-DeepSeek-Agent-${DEEPSEEK_VERSION}-arm64.dmg\` |"
               [ "$INCLUDE_MACOS_X64" != "true" ] || echo "| Floatboat DeepSeek Agent | macOS | x64 | \`${DEEPSEEK_VERSION}\` | \`Floatboat-DeepSeek-Agent-${DEEPSEEK_VERSION}-x64.dmg\` |"
               echo "| Floatboat DeepSeek Agent | Windows | x64 | \`${DEEPSEEK_VERSION}\` | \`Floatboat-DeepSeek-Agent-Setup-${DEEPSEEK_VERSION}-x64.exe\` |"
@@ -3542,6 +3606,7 @@ jobs:
           DESKTOP_VARIANT: ${{ needs.prepare.outputs.desktop_variant }}
           FLOATBOAT_VERSION: ${{ needs.prepare.outputs.floatboat_version }}
           DEEPSEEK_VERSION: ${{ needs.prepare.outputs.deepseek_version }}
+          CN_VERSION: ${{ needs.prepare.outputs.cn_version }}
           IS_RC: ${{ inputs.is_rc }}
           BUILD_PROFILE: ${{ inputs.build_profile }}
           FORCE_UPDATE: ${{ inputs.force_update }}
@@ -3550,11 +3615,15 @@ jobs:
           chmod +x scripts/generate-latest-yml.sh
           # 强制更新：每个变体的 minVersion 就是它本次发布的版本。
           min_version_args() { extra=(); if [ "${FORCE_UPDATE:-false}" = "true" ]; then extra=(--min-version "$1"); fi; }
-          if [ "$DESKTOP_VARIANT" != "deepseek-agent" ]; then
+          if [ "$DESKTOP_VARIANT" = "all" ] || [ "$DESKTOP_VARIANT" = "floatboat" ]; then
             min_version_args "$FLOATBOAT_VERSION"
             ./scripts/generate-latest-yml.sh --platform mac --release-version "$FLOATBOAT_VERSION" ${extra[@]+"${extra[@]}"}
           fi
-          if [ "$IS_RC" = "false" ] && [ "$BUILD_PROFILE" = "release" ]; then
+          if [ "$IS_RC" = "false" ] && [ "$BUILD_PROFILE" = "release" ] && { [ "$DESKTOP_VARIANT" = "all" ] || [ "$DESKTOP_VARIANT" = "floatboat-cn" ]; }; then
+            min_version_args "$CN_VERSION"
+            ./scripts/generate-latest-yml.sh --platform mac --release-version "$CN_VERSION" ${extra[@]+"${extra[@]}"}
+          fi
+          if [ "$IS_RC" = "false" ] && [ "$BUILD_PROFILE" = "release" ] && [ "$DESKTOP_VARIANT" != "floatboat-cn" ]; then
             min_version_args "$DEEPSEEK_VERSION"
             ./scripts/generate-latest-yml.sh --platform mac --release-version "$DEEPSEEK_VERSION" ${extra[@]+"${extra[@]}"}
           else
@@ -3567,6 +3636,7 @@ jobs:
           DESKTOP_VARIANT: ${{ needs.prepare.outputs.desktop_variant }}
           FLOATBOAT_VERSION: ${{ needs.prepare.outputs.floatboat_version }}
           DEEPSEEK_VERSION: ${{ needs.prepare.outputs.deepseek_version }}
+          CN_VERSION: ${{ needs.prepare.outputs.cn_version }}
           IS_RC: ${{ inputs.is_rc }}
           BUILD_PROFILE: ${{ inputs.build_profile }}
           FORCE_UPDATE: ${{ inputs.force_update }}
@@ -3574,11 +3644,15 @@ jobs:
           set -euo pipefail
           chmod +x scripts/generate-latest-yml.sh
           min_version_args() { extra=(); if [ "${FORCE_UPDATE:-false}" = "true" ]; then extra=(--min-version "$1"); fi; }
-          if [ "$DESKTOP_VARIANT" != "deepseek-agent" ]; then
+          if [ "$DESKTOP_VARIANT" = "all" ] || [ "$DESKTOP_VARIANT" = "floatboat" ]; then
             min_version_args "$FLOATBOAT_VERSION"
             ./scripts/generate-latest-yml.sh --platform win "out/make/Floatboat-Setup-${FLOATBOAT_VERSION}-x64.exe" ${extra[@]+"${extra[@]}"}
           fi
-          if [ "$IS_RC" = "false" ] && [ "$BUILD_PROFILE" = "release" ]; then
+          if [ "$IS_RC" = "false" ] && [ "$BUILD_PROFILE" = "release" ] && { [ "$DESKTOP_VARIANT" = "all" ] || [ "$DESKTOP_VARIANT" = "floatboat-cn" ]; }; then
+            min_version_args "$CN_VERSION"
+            ./scripts/generate-latest-yml.sh --platform win "out/make/Floatboat-CN-Setup-${CN_VERSION}-x64.exe" ${extra[@]+"${extra[@]}"}
+          fi
+          if [ "$IS_RC" = "false" ] && [ "$BUILD_PROFILE" = "release" ] && [ "$DESKTOP_VARIANT" != "floatboat-cn" ]; then
             min_version_args "$DEEPSEEK_VERSION"
             ./scripts/generate-latest-yml.sh --platform win "out/make/Floatboat-DeepSeek-Agent-Setup-${DEEPSEEK_VERSION}-x64.exe" ${extra[@]+"${extra[@]}"}
           else
@@ -3593,10 +3667,14 @@ jobs:
         run: |
           set -euo pipefail
           payload=/tmp/release-notes/payload.json
-          metadata=(dist/deepseek-agent/deepseek-agent-mac.yml dist/deepseek-agent/deepseek-agent.yml)
-          if [ "$DESKTOP_VARIANT" = "all" ]; then
-            metadata=(dist/latest-mac.yml dist/latest.yml "${metadata[@]}")
-          fi
+          floatboat_metadata=(dist/latest-mac.yml dist/latest.yml)
+          cn_metadata=(dist/floatboat-cn/floatboat-cn-mac.yml dist/floatboat-cn/floatboat-cn.yml)
+          deepseek_metadata=(dist/deepseek-agent/deepseek-agent-mac.yml dist/deepseek-agent/deepseek-agent.yml)
+          case "$DESKTOP_VARIANT" in
+            all) metadata=("${floatboat_metadata[@]}" "${cn_metadata[@]}" "${deepseek_metadata[@]}") ;;
+            floatboat-cn) metadata=("${cn_metadata[@]}") ;;
+            *) metadata=("${deepseek_metadata[@]}") ;;
+          esac
           for metadata_path in "${metadata[@]}"; do
             node release-tooling/.github/scripts/release-notes-envelope.cjs inject \
               --metadata "$metadata_path" \
@@ -3610,6 +3688,7 @@ jobs:
           DESKTOP_VARIANT: ${{ needs.prepare.outputs.desktop_variant }}
           FLOATBOAT_VERSION: ${{ needs.prepare.outputs.floatboat_version }}
           DEEPSEEK_VERSION: ${{ needs.prepare.outputs.deepseek_version }}
+          CN_VERSION: ${{ needs.prepare.outputs.cn_version }}
           IS_RC: ${{ inputs.is_rc }}
           BUILD_PROFILE: ${{ inputs.build_profile }}
           RELEASE_NOTES_ENABLED: ${{ needs.prepare.outputs.release_notes_enabled }}
@@ -3641,7 +3720,7 @@ jobs:
             node release-tooling/.github/scripts/verify-update-metadata.cjs "$@" "${release_note_args[@]}" "${min_version_args[@]}"
           }
 
-          if [ "$DESKTOP_VARIANT" != "deepseek-agent" ]; then
+          if [ "$DESKTOP_VARIANT" = "all" ] || [ "$DESKTOP_VARIANT" = "floatboat" ]; then
             mac_metadata_args=(
               --metadata dist/latest-mac.yml
               --artifact-dir out/make
@@ -3663,11 +3742,31 @@ jobs:
               --release-version "$FLOATBOAT_VERSION" \
               --expected-artifact "Floatboat-Setup-${FLOATBOAT_VERSION}-x64.exe"
           elif [ -f dist/latest-mac.yml ] || [ -f dist/latest.yml ]; then
-            echo "::error::DeepSeek-only publishing must not generate Floatboat updater metadata"
+            echo "::error::${DESKTOP_VARIANT}-only publishing must not generate Floatboat updater metadata"
             exit 1
           fi
 
-          if [ "$IS_RC" = "false" ] && [ "$BUILD_PROFILE" = "release" ]; then
+          if [ "$IS_RC" = "false" ] && [ "$BUILD_PROFILE" = "release" ] && { [ "$DESKTOP_VARIANT" = "all" ] || [ "$DESKTOP_VARIANT" = "floatboat-cn" ]; }; then
+            verify_metadata \
+              --metadata dist/floatboat-cn/floatboat-cn-mac.yml \
+              --artifact-dir out/make \
+              --release-version "$CN_VERSION" \
+              --expected-artifact "Floatboat-CN-${CN_VERSION}-arm64.dmg" \
+              --expected-artifact "Floatboat-CN-${CN_VERSION}-x64.dmg" \
+              --expected-artifact "Floatboat-CN-${CN_VERSION}-arm64.zip" \
+              --expected-artifact "Floatboat-CN-${CN_VERSION}-x64.zip"
+
+            verify_metadata \
+              --metadata dist/floatboat-cn/floatboat-cn.yml \
+              --artifact-dir out/make \
+              --release-version "$CN_VERSION" \
+              --expected-artifact "Floatboat-CN-Setup-${CN_VERSION}-x64.exe"
+          elif find dist/floatboat-cn -maxdepth 1 -type f -name '*.yml' -print -quit 2>/dev/null | grep -q .; then
+            echo "::error::Floatboat CN metadata must only be generated for official Floatboat CN releases"
+            exit 1
+          fi
+
+          if [ "$IS_RC" = "false" ] && [ "$BUILD_PROFILE" = "release" ] && [ "$DESKTOP_VARIANT" != "floatboat-cn" ]; then
             verify_metadata \
               --metadata dist/deepseek-agent/deepseek-agent-mac.yml \
               --artifact-dir out/make \
@@ -3683,7 +3782,7 @@ jobs:
               --release-version "$DEEPSEEK_VERSION" \
               --expected-artifact "Floatboat-DeepSeek-Agent-Setup-${DEEPSEEK_VERSION}-x64.exe"
           elif find dist/deepseek-agent -maxdepth 1 -type f -name '*.yml' -print -quit 2>/dev/null | grep -q .; then
-            echo "::error::DeepSeek Agent RC/test metadata must not be generated"
+            echo "::error::DeepSeek Agent metadata must not be generated outside official DeepSeek releases"
             exit 1
           fi
 
@@ -3698,7 +3797,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.release_tag }}
-          name: ${{ needs.prepare.outputs.desktop_variant == 'deepseek-agent' && format('DeepSeek Release v{0}', inputs.version) || inputs.build_profile == 'internal-test' && format('Internal Test v{0}', inputs.version) || inputs.build_profile == 'test' && format('Test v{0}', inputs.version) || inputs.is_rc == true && format('RC v{0}', inputs.version) || format('Release v{0}', inputs.version) }}
+          name: ${{ needs.prepare.outputs.desktop_variant == 'deepseek-agent' && format('DeepSeek Release v{0}', inputs.version) || needs.prepare.outputs.desktop_variant == 'floatboat-cn' && format('CN Release v{0}', inputs.version) || inputs.build_profile == 'internal-test' && format('Internal Test v{0}', inputs.version) || inputs.build_profile == 'test' && format('Test v{0}', inputs.version) || inputs.is_rc == true && format('RC v{0}', inputs.version) || format('Release v{0}', inputs.version) }}
           body_path: /tmp/empty-release-body.md
           draft: false
           prerelease: ${{ inputs.is_rc || inputs.build_profile != 'release' }}
@@ -3939,6 +4038,7 @@ jobs:
           DESKTOP_VARIANT: ${{ needs.prepare.outputs.desktop_variant }}
           FLOATBOAT_VERSION: ${{ needs.prepare.outputs.floatboat_version }}
           DEEPSEEK_VERSION: ${{ needs.prepare.outputs.deepseek_version }}
+          CN_VERSION: ${{ needs.prepare.outputs.cn_version }}
           RELEASE_NOTES_ENABLED: ${{ needs.prepare.outputs.release_notes_enabled }}
           RELEASE_NOTES_PAYLOAD: /tmp/release-notes/payload.json
           RELEASE_NOTES_SHA256: ${{ needs.prepare.outputs.release_notes_sha256 }}
@@ -4077,8 +4177,72 @@ jobs:
             sleep "$delay"
           done
 
+      - name: Sync Floatboat CN website installer URLs
+        if: inputs.is_rc == false && inputs.build_profile == 'release' && needs.prepare.outputs.is_test != 'true' && needs.prepare.outputs.package_set != 'launcher' && (needs.prepare.outputs.desktop_variant == 'all' || needs.prepare.outputs.desktop_variant == 'floatboat-cn')
+        shell: bash
+        env:
+          # 国内包地址写在同一个官网后台；官网按访客 IP 决定给国内包还是全球包。
+          INSTALLER_URLS_API_TOKEN: ${{ secrets.INSTALLER_URLS_API_TOKEN }}
+          INSTALLER_URLS_API_BASE_URL: ${{ vars.INSTALLER_URLS_API_BASE_URL }}
+          INSTALLER_DOWNLOAD_BASE_URL: ${{ vars.INSTALLER_DOWNLOAD_BASE_URL }}
+          VERSION: ${{ needs.prepare.outputs.cn_version }}
+        run: |
+          set -euo pipefail
+          for name in INSTALLER_URLS_API_TOKEN INSTALLER_URLS_API_BASE_URL INSTALLER_DOWNLOAD_BASE_URL VERSION; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::${name} is required to sync Floatboat CN installer URLs"
+              exit 1
+            fi
+          done
+          api_url="${INSTALLER_URLS_API_BASE_URL%/}/api/ops/installer-urls"
+
+          windows_name="Floatboat-CN-Setup-${VERSION}-x64.exe"
+          mac_arm_name="Floatboat-CN-${VERSION}-arm64.dmg"
+          mac_x64_name="Floatboat-CN-${VERSION}-x64.dmg"
+          for name in "$windows_name" "$mac_arm_name" "$mac_x64_name"; do
+            if [ -z "$(find out/make -type f -name "$name" -print -quit)" ]; then
+              echo "::error::Missing Floatboat CN installer: ${name}"
+              exit 1
+            fi
+          done
+
+          base="${INSTALLER_DOWNLOAD_BASE_URL%/}/floatboat-cn"
+          payload=$(jq -n \
+            --arg windows "${base}/${windows_name}" \
+            --arg mac_arm "${base}/${mac_arm_name}" \
+            --arg mac_x64 "${base}/${mac_x64_name}" \
+            '{
+              DOWNLOAD_CN_WINDOWS_BASE_INSTALLER_URL: $windows,
+              DOWNLOAD_CN_MAC_ARM_INSTALLER_URL: $mac_arm,
+              DOWNLOAD_CN_MAC_X86_INSTALLER_URL: $mac_x64
+            }')
+          curl --fail-with-body --silent --show-error --max-time 30 --retry 3 -X PATCH "$api_url" \
+            -H "Authorization: Bearer ${INSTALLER_URLS_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "$payload" \
+            -o /tmp/cn-installer-urls-update.json
+          jq -e '.code == 0' /tmp/cn-installer-urls-update.json >/dev/null
+
+          # 接口同时返回全球包和 UOS 地址，这里只核对本步骤写入的三项；缓存旧值和偶发失败都重试。
+          for attempt in 1 2 3 4 5; do
+            if curl --fail-with-body --silent --show-error --max-time 30 \
+              "${api_url}?verify_version=${VERSION}&verify_attempt=${attempt}&verify_nonce=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+              -H "Authorization: Bearer ${INSTALLER_URLS_API_TOKEN}" \
+              -H "Cache-Control: no-cache, no-store" \
+              -o /tmp/cn-installer-urls-current.json \
+              && jq -e --argjson expected "$payload" '.code == 0 and (.data as $data | $expected | to_entries | all(.value == $data[.key]))' \
+              /tmp/cn-installer-urls-current.json >/dev/null; then
+              echo "✅ Floatboat CN installer URLs synced for ${VERSION}"
+              exit 0
+            fi
+            if [ "$attempt" -lt 5 ]; then sleep "$((attempt * 3))"; fi
+          done
+          echo "::error::Floatboat website did not return the new CN installer URLs"
+          jq '{code, message, data}' /tmp/cn-installer-urls-current.json || true
+          exit 1
+
       - name: Sync DeepSeek Agent website installer URLs
-        if: inputs.is_rc == false && inputs.build_profile == 'release' && needs.prepare.outputs.is_test != 'true' && needs.prepare.outputs.package_set != 'launcher' && needs.prepare.outputs.desktop_variant != 'floatboat'
+        if: inputs.is_rc == false && inputs.build_profile == 'release' && needs.prepare.outputs.is_test != 'true' && needs.prepare.outputs.package_set != 'launcher' && needs.prepare.outputs.desktop_variant != 'floatboat' && needs.prepare.outputs.desktop_variant != 'floatboat-cn'
         shell: bash
         env:
           # DeepSeek Agent 站与官网共用同一个发布令牌，接口只写该站自己的配置。
@@ -4170,7 +4334,12 @@ jobs:
           if [ "${{ needs.prepare.outputs.desktop_variant }}" = "all" ]; then
           echo "   Floatboat:    ${{ needs.prepare.outputs.floatboat_version }}"
           fi
+          if [ "${{ needs.prepare.outputs.desktop_variant }}" = "all" ] || [ "${{ needs.prepare.outputs.desktop_variant }}" = "floatboat-cn" ]; then
+          echo "   Floatboat CN: ${{ needs.prepare.outputs.cn_version }}"
+          fi
+          if [ "${{ needs.prepare.outputs.desktop_variant }}" != "floatboat-cn" ]; then
           echo "   DeepSeek:     ${{ needs.prepare.outputs.deepseek_version }}"
+          fi
           echo "   macOS arm64:  ${{ needs.build-macos-arm64.result || 'skipped' }}"
           echo "   macOS x64:    ${{ needs.build-macos-x64.result || 'skipped' }}"
           echo "   Windows x64:  ${{ needs.build-windows.result || 'skipped' }}"
@@ -4187,7 +4356,12 @@ jobs:
           else
           echo "🛡️  Floatboat:     packages, feed, and website URLs untouched"
           fi
+          if [ "${{ needs.prepare.outputs.desktop_variant }}" = "all" ] || [ "${{ needs.prepare.outputs.desktop_variant }}" = "floatboat-cn" ]; then
+          echo "🇨🇳 CN feed:       release.aoe.chat/floatboat-cn (website CN URLs synced)"
+          fi
+          if [ "${{ needs.prepare.outputs.desktop_variant }}" != "floatboat-cn" ]; then
           echo "🐋 DeepSeek feed: release.aoe.chat/deepseek-agent"
+          fi
           fi
           echo ""
           echo "🔒 Release notes are sent internally to Feishu only."
@@ -4206,6 +4380,7 @@ jobs:
           floatboat_version = "${{ needs.prepare.outputs.floatboat_version }}"
           uos_version = "${{ needs.prepare.outputs.uos_revision }}" or floatboat_version
           deepseek_version = "${{ needs.prepare.outputs.deepseek_version }}"
+          cn_version = "${{ needs.prepare.outputs.cn_version }}"
           desktop_variant = "${{ needs.prepare.outputs.desktop_variant }}"
           build_profile = "${{ inputs.build_profile }}"
           package_set = "${{ needs.prepare.outputs.package_set }}"
@@ -4249,12 +4424,15 @@ jobs:
               base_url = release_base_url
               if name.startswith("Floatboat-DeepSeek-Agent-"):
                   base_url = f"{base_url}/deepseek-agent"
+              elif name.startswith("Floatboat-CN-"):
+                  base_url = f"{base_url}/floatboat-cn"
               return f"{base_url}/{name}"
 
           def artifact_links(names):
               links = [f"- {name}: {artifact_url(name)}" for name in names if artifact_url(name)]
               return "\n".join(links) if links else "_本次构建未发布到 CDN。_"
           has_floatboat = desktop_variant in ("all", "floatboat")
+          has_cn = desktop_variant in ("all", "floatboat-cn")
           has_deepseek = desktop_variant in ("all", "deepseek-agent")
           generic_linux_requested = linux_platform_requested and has_floatboat and linux_package in ("deb", "deb-and-uos")
           uos_linux_requested = linux_platform_requested and has_floatboat and linux_package in ("uos-floatboat", "deb-and-uos")
@@ -4269,6 +4447,16 @@ jobs:
               if not is_rc:
                   main_installer_names.append(f"Floatboat-{floatboat_version}-x64.dmg")
                   updater_zip_names.append(f"Floatboat-{floatboat_version}-x64.zip")
+          if has_cn:
+              main_installer_names.extend([
+                  f"Floatboat-CN-{cn_version}-arm64.dmg",
+                  f"Floatboat-CN-Setup-{cn_version}-x64.exe",
+                  f"Floatboat-CN-{cn_version}-x64.dmg",
+              ])
+              updater_zip_names.extend([
+                  f"Floatboat-CN-{cn_version}-arm64.zip",
+                  f"Floatboat-CN-{cn_version}-x64.zip",
+              ])
           if has_deepseek:
               main_installer_names.extend([
                   f"Floatboat-DeepSeek-Agent-{deepseek_version}-arm64.dmg",
@@ -4319,6 +4507,7 @@ jobs:
           )
 
           floatboat_version_line = f"Floatboat 版本：{floatboat_version}" if has_floatboat else "Floatboat：未构建、未发布、未更新 feed"
+          cn_version_line = f"Floatboat 国内包版本：{cn_version}" if has_cn else "Floatboat 国内包：未构建、未发布、未更新 feed"
           deepseek_version_line = f"DeepSeek Agent 版本：{deepseek_version}" if has_deepseek else "DeepSeek Agent：未构建、未发布、未更新 feed"
           deepseek_feed_note = "DeepSeek Agent RC/test 只提供手动下载，不写入自动更新 feed。" if has_deepseek and (is_rc or build_profile != "release") else ""
 
@@ -4327,6 +4516,7 @@ jobs:
           包类型：{package_set}
           发行范围：{desktop_variant}
           {floatboat_version_line}
+          {cn_version_line}
           {deepseek_version_line}
 
           构建结果：

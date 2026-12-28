@@ -4,32 +4,36 @@
 
 ## 默认发行矩阵
 
-正常发布仍只需要提供一次 Desktop 源码 `repo_ref` 和一次 Floatboat 基础 `version`。正式版流水线从同一源码提交自动派生两个应用版本，macOS/Windows 部分包含六个主安装包：
+正常发布仍只需要提供一次 Desktop 源码 `repo_ref` 和一次 Floatboat 基础 `version`。正式版流水线从同一源码提交自动派生三个应用版本，macOS/Windows 部分包含九个主安装包：
 
 | 发行变体 | 应用版本 | macOS arm64 | macOS x64 | Windows x64 |
 | --- | --- | --- | --- | --- |
 | Floatboat | `X.Y.Z[-qualifier]` | DMG | DMG | EXE |
+| Floatboat 国内包 | `X.Y.Z-cn[-qualifier]` | DMG | DMG | EXE |
 | Floatboat DeepSeek Agent | `X.Y.Z-deepseek[-qualifier]` | DMG | DMG | EXE |
 
-每个 macOS 构建还会生成对应架构的 updater ZIP，因此 macOS/Windows 制品集合为 6 个主安装包加 4 个 macOS ZIP。
+每个 macOS 构建还会生成对应架构的 updater ZIP，因此 macOS/Windows 制品集合为 9 个主安装包加 6 个 macOS ZIP。
 
 RC 和正式 stable 默认选择 `platforms=macos,windows,linux`、`linux_package=auto`、`upload_uos_store=false`。准备阶段将 `auto` 按发布类型解析：RC 构建 Floatboat UOS amd64、arm64 两包；正式 stable 构建通用 Linux 和 UOS 两套 amd64、arm64 安装包。两套 DEB 仅供手动下载安装，不进入 updater metadata；流水线不登录统信商店、不上传商店、不提交审核。
 
-- `release.yml` 默认仍通过 `desktop_variant=all` 构建双变体六包。
+- `release.yml` 默认仍通过 `desktop_variant=all` 构建三变体九包。
+- 国内包（`floatboat-cn`）只含国内厂商模型，应用身份、签名和公证与 Floatboat 相同，制品名为 `Floatboat-CN-*`。它发布到 `floatboat-cn/` S3 前缀，并把三个地址写到官网的 `DOWNLOAD_CN_*` 配置，由 aoe-backend 给国内 IP 使用；aoe-backend 要先部署支持这三项的版本，否则最后的同步步骤会失败。
+- 单独补发国内包使用 `desktop_variant=floatboat-cn`：仅允许 `is_rc=false`、`build_profile=release`、`package_set=app` 和 macOS + Windows，使用独立 `cn-vX.Y.Z` tag，不更新其他变体的 feed、制品或下载地址。
+- 包含国内包的发布要求 Desktop 源码已支持该变体，否则在构建前失败；旧源码的热修复可改用 `desktop_variant=deepseek-agent` 或 RC 等不含国内包的范围。
 - 仅在 DeepSeek 正式版灰度或自动更新验收时，可使用 `desktop_variant=deepseek-agent`：流水线只构建三个 DeepSeek 主安装包和两个 macOS updater ZIP，使用独立 `deepseek-vX.Y.Z` tag，只发布 `deepseek-agent/` S3 前缀，不更新 Floatboat feed、制品或网站下载地址。
 - DeepSeek-only 仅允许 `is_rc=false`、`build_profile=release`、`package_set=app` 和 macOS + Windows 完整平台组合，避免把部分制品误标成正式发布。
-- `nightly.yml` 只构建 Floatboat macOS arm64、Windows x64 两个主安装包及 macOS arm64 updater ZIP。RC 默认另有两份 UOS DEB；两者不构建 DeepSeek Agent、macOS x64 或 test launcher。RC 使用 `desktop_variant=floatboat`、`package_set=app`。
-- 正式 stable 默认包含六个 macOS/Windows 主安装包、两个通用 Linux DEB 和两个 UOS DEB，必须全部构建成功；Nightly/RC 要求 Floatboat macOS arm64 与 Windows x64 同时成功。选择 UOS 的 RC/stable 还要求 UOS 双包构建及 CDN 回读校验成功，缺少任一必需平台都不创建 Release 或写 feed。
-- 正式版分别生成 Floatboat 与 DeepSeek Agent 自动更新元数据。DeepSeek RC 与 Nightly 只提供手动下载，不写入自动更新 feed。
-- Floatboat 正式制品与 `latest*.yml` 上传到 S3 根路径；DeepSeek 正式制品与 `deepseek-agent*.yml` 上传到 `deepseek-agent/` 前缀。
-- 正式版发布会先校验四份 updater 元数据中的版本、文件集合、大小和 SHA512，再上传并通过 S3 `head-object`
+- `nightly.yml` 只构建 Floatboat macOS arm64、Windows x64 两个主安装包及 macOS arm64 updater ZIP。RC 默认另有两份 UOS DEB；两者不构建国内包、DeepSeek Agent、macOS x64 或 test launcher。RC 使用 `desktop_variant=floatboat`、`package_set=app`。
+- 正式 stable 默认包含九个 macOS/Windows 主安装包、两个通用 Linux DEB 和两个 UOS DEB，必须全部构建成功；Nightly/RC 要求 Floatboat macOS arm64 与 Windows x64 同时成功。选择 UOS 的 RC/stable 还要求 UOS 双包构建及 CDN 回读校验成功，缺少任一必需平台都不创建 Release 或写 feed。
+- 正式版分别生成 Floatboat、国内包与 DeepSeek Agent 自动更新元数据。DeepSeek RC 与 Nightly 只提供手动下载，不写入自动更新 feed。
+- Floatboat 正式制品与 `latest*.yml` 上传到 S3 根路径；国内包与 `floatboat-cn*.yml` 上传到 `floatboat-cn/` 前缀；DeepSeek 正式制品与 `deepseek-agent*.yml` 上传到 `deepseek-agent/` 前缀。
+- 正式版发布会先校验六份 updater 元数据中的版本、文件集合、大小和 SHA512，再上传并通过 S3 `head-object`
   核对对象；CloudFront 失效完成后还会从公网回读 feed 及 HEAD 所选全部制品，任一不一致都会阻止发布任务成功。
 
 社区与产品信息见 [floatboat.ai](https://floatboat.ai)。问题可在本仓库提交，或联系 contact@floatboat.ai。
 
 ## 多平台 test 安装包
 
-`release.yml` 的 `X.Y.Z-test.N` 版本使用 `desktop_variant=floatboat`、`is_rc=false`、
+`release.yml` 的 `X.Y.Z-test.N` 版本使用 `desktop_variant=floatboat` 或 `floatboat-cn`（国内包，不支持 Linux）、`is_rc=false`、
 `build_profile=release`、`package_set=app`。`platforms` 可选择 macOS、Windows、Linux 或现有多平台组合；
 macOS 只构建 arm64，Windows 为 x64，Linux 按 `linux_package` 构建普通 DEB、UOS 或两者的 amd64/arm64 包。
 
