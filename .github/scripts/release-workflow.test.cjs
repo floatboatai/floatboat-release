@@ -339,7 +339,7 @@ test('Floatboat-only 飞书通知只列 Floatboat 制品并隐藏 DeepSeek 版�
   const notifyStep = readNamedStep(workflow, 'Send Feishu notification');
 
   assert.match(notifyStep, /has_floatboat = desktop_variant in \("all", "floatboat"\)/);
-  assert.match(notifyStep, /has_cn = desktop_variant in \("all", "floatboat-cn"\)/);
+  assert.match(notifyStep, /has_cn = bool\(cn_version\) and desktop_variant in \("all", "floatboat-cn"\)/);
   assert.match(notifyStep, /if has_cn:[\s\S]*Floatboat-CN-\{cn_version\}-arm64\.dmg/);
   assert.match(notifyStep, /has_deepseek = desktop_variant in \("all", "deepseek-agent"\)/);
   assert.match(notifyStep, /if has_floatboat:[\s\S]*Floatboat-\{floatboat_version\}-arm64\.dmg/);

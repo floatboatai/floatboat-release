@@ -23,7 +23,6 @@ DESKTOP_VARIANT="${DESKTOP_VARIANT:-all}"
 case "$DESKTOP_VARIANT" in
   all)
     require_env FLOATBOAT_VERSION
-    require_env CN_VERSION
     require_env DEEPSEEK_VERSION
     ;;
   floatboat-cn)
@@ -38,7 +37,10 @@ case "$DESKTOP_VARIANT" in
     ;;
 esac
 
+# all 且 CN_VERSION 为空：Desktop 源码还没有国内包，准备阶段已跳过它，国内包 feed 保持原样。
+CN_VERSION="${CN_VERSION:-}"
 publishes_variant() {
+  if [ "$1" = "floatboat-cn" ] && [ -z "$CN_VERSION" ]; then return 1; fi
   [ "$DESKTOP_VARIANT" = "all" ] || [ "$DESKTOP_VARIANT" = "$1" ]
 }
 
@@ -403,7 +405,10 @@ for index in "${!artifact_files[@]}"; do
 done
 
 case "$DESKTOP_VARIANT" in
-  all) echo "✅ Floatboat, Floatboat CN and DeepSeek stable updater feeds are published and externally readable" ;;
+  all)
+    if [ -z "$CN_VERSION" ]; then echo "ℹ️ Floatboat CN was not built from this source; its feed was untouched"; fi
+    echo "✅ Floatboat${CN_VERSION:+, Floatboat CN} and DeepSeek stable updater feeds are published and externally readable"
+    ;;
   floatboat-cn) echo "✅ Floatboat CN stable updater feed is published and externally readable; Floatboat and DeepSeek feeds were untouched" ;;
   *) echo "✅ DeepSeek stable updater feed is published and externally readable; Floatboat feed was untouched" ;;
 esac

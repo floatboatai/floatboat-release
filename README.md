@@ -19,7 +19,8 @@ RC 和正式 stable 默认选择 `platforms=macos,windows,linux`、`linux_packag
 - `release.yml` 默认仍通过 `desktop_variant=all` 构建三变体九包。
 - 国内包（`floatboat-cn`）只含国内厂商模型，应用身份、签名和公证与 Floatboat 相同，制品名为 `Floatboat-CN-*`。它发布到 `floatboat-cn/` S3 前缀，并把三个地址写到官网的 `DOWNLOAD_CN_*` 配置，由 aoe-backend 给国内 IP 使用；aoe-backend 要先部署支持这三项的版本，否则最后的同步步骤会失败。
 - 单独补发国内包使用 `desktop_variant=floatboat-cn`：仅允许 `is_rc=false`、`build_profile=release`、`package_set=app` 和 macOS + Windows，使用独立 `cn-vX.Y.Z` tag，不更新其他变体的 feed、制品或下载地址。
-- 包含国内包的发布要求 Desktop 源码已支持该变体，否则在构建前失败；旧源码的热修复可改用 `desktop_variant=deepseek-agent` 或 RC 等不含国内包的范围。
+- Desktop 源码还不支持国内包时（旧版本线的热修复），`desktop_variant=all` 会告警并跳过国内包，只发六个主安装包，国内包的 feed 和官网地址保持原样；`desktop_variant=floatboat-cn` 会在构建前失败。
+- 国内包跳过或暂停发布时，国内访客会一直下载到 `DOWNLOAD_CN_*` 里的旧版本；要改给全球包，在官网后台清空这三项。
 - 仅在 DeepSeek 正式版灰度或自动更新验收时，可使用 `desktop_variant=deepseek-agent`：流水线只构建三个 DeepSeek 主安装包和两个 macOS updater ZIP，使用独立 `deepseek-vX.Y.Z` tag，只发布 `deepseek-agent/` S3 前缀，不更新 Floatboat feed、制品或网站下载地址。
 - DeepSeek-only 仅允许 `is_rc=false`、`build_profile=release`、`package_set=app` 和 macOS + Windows 完整平台组合，避免把部分制品误标成正式发布。
 - `nightly.yml` 只构建 Floatboat macOS arm64、Windows x64 两个主安装包及 macOS arm64 updater ZIP。RC 默认另有两份 UOS DEB；两者不构建国内包、DeepSeek Agent、macOS x64 或 test launcher。RC 使用 `desktop_variant=floatboat`、`package_set=app`。

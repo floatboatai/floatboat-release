@@ -140,7 +140,7 @@ jobs:
       build_profile: ${{ inputs.build_profile }}
       package_set: ${{ steps.package_set.outputs.package_set }}
       desktop_variant: ${{ steps.release_scope.outputs.desktop_variant }}
-      desktop_matrix: ${{ steps.release_scope.outputs.desktop_matrix }}
+      desktop_matrix: ${{ steps.desktop_versions.outputs.desktop_matrix }}
       linux_matrix: ${{ steps.release_scope.outputs.linux_matrix }}
       linux_package: ${{ steps.release_scope.outputs.linux_package }}
       release_tag: ${{ steps.release_scope.outputs.release_tag }}
@@ -459,6 +459,7 @@ jobs:
         env:
           INPUT_VERSION: ${{ steps.release_scope.outputs.uos_desktop_version || inputs.version }}
           DESKTOP_VARIANT: ${{ steps.release_scope.outputs.desktop_variant }}
+          DESKTOP_MATRIX: ${{ steps.release_scope.outputs.desktop_matrix }}
         run: |
           node <<'NODE'
           const fs = require('node:fs');
@@ -475,8 +476,8 @@ jobs:
 
           const floatboatVersion = deriveDesktopVariantVersion(inputVersion, 'floatboat');
           const deepseekVersion = deriveDesktopVariantVersion(inputVersion, 'deepseek-agent');
-          // 旧源码没有国内包变体：不发国内包时照常发布，要发国内包时在构建前明确失败，
-          // 避免版本回退成 Floatboat 而把全球包当成国内包发布。
+          // 旧源码没有国内包变体：单发国内包时在构建前失败；all 则跳过国内包、照常发布其余变体，
+          // 否则旧版本线无法发布全球稳定版。cn_version 为空就是下游“本次没有国内包”的唯一标志。
           let cnVersion = '';
           try {
             const derived = deriveDesktopVariantVersion(inputVersion, 'floatboat-cn');
@@ -484,12 +485,18 @@ jobs:
           } catch {
             cnVersion = '';
           }
-          if (!cnVersion && ['all', 'floatboat-cn'].includes(process.env.DESKTOP_VARIANT)) {
+          const desktopVariant = process.env.DESKTOP_VARIANT;
+          if (!cnVersion && desktopVariant === 'floatboat-cn') {
             throw new Error('Desktop 源码不支持国内包（floatboat-cn），请改用已包含该变体的 repo_ref');
+          }
+          const desktopMatrix = JSON.parse(process.env.DESKTOP_MATRIX);
+          if (!cnVersion && desktopVariant === 'all') {
+            desktopMatrix.include = desktopMatrix.include.filter(({ variant }) => variant !== 'floatboat-cn');
+            console.log('::warning::Desktop 源码不支持国内包（floatboat-cn），本次跳过；国内包的 feed 和官网下载地址保持原样');
           }
           fs.appendFileSync(
             process.env.GITHUB_OUTPUT,
-            `floatboat_version=${floatboatVersion}\ndeepseek_version=${deepseekVersion}\ncn_version=${cnVersion}\n`,
+            `floatboat_version=${floatboatVersion}\ndeepseek_version=${deepseekVersion}\ncn_version=${cnVersion}\ndesktop_matrix=${JSON.stringify(desktopMatrix)}\n`,
           );
           console.log(`Floatboat version: ${floatboatVersion}`);
           console.log(`DeepSeek version: ${deepseekVersion}`);
@@ -3517,7 +3524,7 @@ jobs:
             fi
           fi
 
-          if [ "$DESKTOP_VARIANT" = "all" ] || [ "$DESKTOP_VARIANT" = "floatboat-cn" ]; then
+          if [ "$DESKTOP_VARIANT" = "floatboat-cn" ] || { [ "$DESKTOP_VARIANT" = "all" ] && [ -n "$CN_VERSION" ]; }; then
             require_file "out/make/Floatboat-CN-${CN_VERSION}-arm64.dmg" "Floatboat CN macOS arm64 DMG"
             require_file "out/make/Floatboat-CN-${CN_VERSION}-x64.dmg" "Floatboat CN macOS x64 DMG"
             require_file "out/make/Floatboat-CN-Setup-${CN_VERSION}-x64.exe" "Floatboat CN Windows x64 installer"
@@ -3556,8 +3563,7 @@ jobs:
           main_installer_count=$(find out/make -maxdepth 1 -type f \( -name "*.dmg" -o -name "*.exe" \) | wc -l | tr -d ' ')
           updater_zip_count=$(find out/make -maxdepth 1 -type f -name "*.zip" | wc -l | tr -d ' ')
           if [ "$DESKTOP_VARIANT" = "all" ]; then
-            expected_main=9
-            expected_zip=6
+            if [ -n "$CN_VERSION" ]; then expected_main=9; expected_zip=6; else expected_main=6; expected_zip=4; fi
           elif [ "$DESKTOP_VARIANT" = "floatboat" ]; then
             if [ "$INCLUDE_MACOS_X64" = "true" ]; then expected_main=3; expected_zip=2; else expected_main=2; expected_zip=1; fi
           else
@@ -3581,7 +3587,7 @@ jobs:
               [ "$INCLUDE_MACOS_X64" != "true" ] || echo "| Floatboat | macOS | x64 | \`${FLOATBOAT_VERSION}\` | \`Floatboat-${FLOATBOAT_VERSION}-x64.dmg\` |"
               echo "| Floatboat | Windows | x64 | \`${FLOATBOAT_VERSION}\` | \`Floatboat-Setup-${FLOATBOAT_VERSION}-x64.exe\` |"
             fi
-            if [ "$DESKTOP_VARIANT" = "all" ] || [ "$DESKTOP_VARIANT" = "floatboat-cn" ]; then
+            if [ "$DESKTOP_VARIANT" = "floatboat-cn" ] || { [ "$DESKTOP_VARIANT" = "all" ] && [ -n "$CN_VERSION" ]; }; then
               echo "| Floatboat CN | macOS | arm64 | \`${CN_VERSION}\` | \`Floatboat-CN-${CN_VERSION}-arm64.dmg\` |"
               echo "| Floatboat CN | macOS | x64 | \`${CN_VERSION}\` | \`Floatboat-CN-${CN_VERSION}-x64.dmg\` |"
               echo "| Floatboat CN | Windows | x64 | \`${CN_VERSION}\` | \`Floatboat-CN-Setup-${CN_VERSION}-x64.exe\` |"
@@ -3619,7 +3625,7 @@ jobs:
             min_version_args "$FLOATBOAT_VERSION"
             ./scripts/generate-latest-yml.sh --platform mac --release-version "$FLOATBOAT_VERSION" ${extra[@]+"${extra[@]}"}
           fi
-          if [ "$IS_RC" = "false" ] && [ "$BUILD_PROFILE" = "release" ] && { [ "$DESKTOP_VARIANT" = "all" ] || [ "$DESKTOP_VARIANT" = "floatboat-cn" ]; }; then
+          if [ "$IS_RC" = "false" ] && [ "$BUILD_PROFILE" = "release" ] && { [ "$DESKTOP_VARIANT" = "floatboat-cn" ] || { [ "$DESKTOP_VARIANT" = "all" ] && [ -n "$CN_VERSION" ]; }; }; then
             min_version_args "$CN_VERSION"
             ./scripts/generate-latest-yml.sh --platform mac --release-version "$CN_VERSION" ${extra[@]+"${extra[@]}"}
           fi
@@ -3648,7 +3654,7 @@ jobs:
             min_version_args "$FLOATBOAT_VERSION"
             ./scripts/generate-latest-yml.sh --platform win "out/make/Floatboat-Setup-${FLOATBOAT_VERSION}-x64.exe" ${extra[@]+"${extra[@]}"}
           fi
-          if [ "$IS_RC" = "false" ] && [ "$BUILD_PROFILE" = "release" ] && { [ "$DESKTOP_VARIANT" = "all" ] || [ "$DESKTOP_VARIANT" = "floatboat-cn" ]; }; then
+          if [ "$IS_RC" = "false" ] && [ "$BUILD_PROFILE" = "release" ] && { [ "$DESKTOP_VARIANT" = "floatboat-cn" ] || { [ "$DESKTOP_VARIANT" = "all" ] && [ -n "$CN_VERSION" ]; }; }; then
             min_version_args "$CN_VERSION"
             ./scripts/generate-latest-yml.sh --platform win "out/make/Floatboat-CN-Setup-${CN_VERSION}-x64.exe" ${extra[@]+"${extra[@]}"}
           fi
@@ -3664,6 +3670,7 @@ jobs:
         shell: bash
         env:
           DESKTOP_VARIANT: ${{ needs.prepare.outputs.desktop_variant }}
+          CN_VERSION: ${{ needs.prepare.outputs.cn_version }}
         run: |
           set -euo pipefail
           payload=/tmp/release-notes/payload.json
@@ -3671,7 +3678,10 @@ jobs:
           cn_metadata=(dist/floatboat-cn/floatboat-cn-mac.yml dist/floatboat-cn/floatboat-cn.yml)
           deepseek_metadata=(dist/deepseek-agent/deepseek-agent-mac.yml dist/deepseek-agent/deepseek-agent.yml)
           case "$DESKTOP_VARIANT" in
-            all) metadata=("${floatboat_metadata[@]}" "${cn_metadata[@]}" "${deepseek_metadata[@]}") ;;
+            all)
+              metadata=("${floatboat_metadata[@]}" "${deepseek_metadata[@]}")
+              if [ -n "$CN_VERSION" ]; then metadata+=("${cn_metadata[@]}"); fi
+              ;;
             floatboat-cn) metadata=("${cn_metadata[@]}") ;;
             *) metadata=("${deepseek_metadata[@]}") ;;
           esac
@@ -3746,7 +3756,7 @@ jobs:
             exit 1
           fi
 
-          if [ "$IS_RC" = "false" ] && [ "$BUILD_PROFILE" = "release" ] && { [ "$DESKTOP_VARIANT" = "all" ] || [ "$DESKTOP_VARIANT" = "floatboat-cn" ]; }; then
+          if [ "$IS_RC" = "false" ] && [ "$BUILD_PROFILE" = "release" ] && { [ "$DESKTOP_VARIANT" = "floatboat-cn" ] || { [ "$DESKTOP_VARIANT" = "all" ] && [ -n "$CN_VERSION" ]; }; }; then
             verify_metadata \
               --metadata dist/floatboat-cn/floatboat-cn-mac.yml \
               --artifact-dir out/make \
@@ -4177,70 +4187,6 @@ jobs:
             sleep "$delay"
           done
 
-      - name: Sync Floatboat CN website installer URLs
-        if: inputs.is_rc == false && inputs.build_profile == 'release' && needs.prepare.outputs.is_test != 'true' && needs.prepare.outputs.package_set != 'launcher' && (needs.prepare.outputs.desktop_variant == 'all' || needs.prepare.outputs.desktop_variant == 'floatboat-cn')
-        shell: bash
-        env:
-          # 国内包地址写在同一个官网后台；官网按访客 IP 决定给国内包还是全球包。
-          INSTALLER_URLS_API_TOKEN: ${{ secrets.INSTALLER_URLS_API_TOKEN }}
-          INSTALLER_URLS_API_BASE_URL: ${{ vars.INSTALLER_URLS_API_BASE_URL }}
-          INSTALLER_DOWNLOAD_BASE_URL: ${{ vars.INSTALLER_DOWNLOAD_BASE_URL }}
-          VERSION: ${{ needs.prepare.outputs.cn_version }}
-        run: |
-          set -euo pipefail
-          for name in INSTALLER_URLS_API_TOKEN INSTALLER_URLS_API_BASE_URL INSTALLER_DOWNLOAD_BASE_URL VERSION; do
-            if [ -z "${!name:-}" ]; then
-              echo "::error::${name} is required to sync Floatboat CN installer URLs"
-              exit 1
-            fi
-          done
-          api_url="${INSTALLER_URLS_API_BASE_URL%/}/api/ops/installer-urls"
-
-          windows_name="Floatboat-CN-Setup-${VERSION}-x64.exe"
-          mac_arm_name="Floatboat-CN-${VERSION}-arm64.dmg"
-          mac_x64_name="Floatboat-CN-${VERSION}-x64.dmg"
-          for name in "$windows_name" "$mac_arm_name" "$mac_x64_name"; do
-            if [ -z "$(find out/make -type f -name "$name" -print -quit)" ]; then
-              echo "::error::Missing Floatboat CN installer: ${name}"
-              exit 1
-            fi
-          done
-
-          base="${INSTALLER_DOWNLOAD_BASE_URL%/}/floatboat-cn"
-          payload=$(jq -n \
-            --arg windows "${base}/${windows_name}" \
-            --arg mac_arm "${base}/${mac_arm_name}" \
-            --arg mac_x64 "${base}/${mac_x64_name}" \
-            '{
-              DOWNLOAD_CN_WINDOWS_BASE_INSTALLER_URL: $windows,
-              DOWNLOAD_CN_MAC_ARM_INSTALLER_URL: $mac_arm,
-              DOWNLOAD_CN_MAC_X86_INSTALLER_URL: $mac_x64
-            }')
-          curl --fail-with-body --silent --show-error --max-time 30 --retry 3 -X PATCH "$api_url" \
-            -H "Authorization: Bearer ${INSTALLER_URLS_API_TOKEN}" \
-            -H "Content-Type: application/json" \
-            -d "$payload" \
-            -o /tmp/cn-installer-urls-update.json
-          jq -e '.code == 0' /tmp/cn-installer-urls-update.json >/dev/null
-
-          # 接口同时返回全球包和 UOS 地址，这里只核对本步骤写入的三项；缓存旧值和偶发失败都重试。
-          for attempt in 1 2 3 4 5; do
-            if curl --fail-with-body --silent --show-error --max-time 30 \
-              "${api_url}?verify_version=${VERSION}&verify_attempt=${attempt}&verify_nonce=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
-              -H "Authorization: Bearer ${INSTALLER_URLS_API_TOKEN}" \
-              -H "Cache-Control: no-cache, no-store" \
-              -o /tmp/cn-installer-urls-current.json \
-              && jq -e --argjson expected "$payload" '.code == 0 and (.data as $data | $expected | to_entries | all(.value == $data[.key]))' \
-              /tmp/cn-installer-urls-current.json >/dev/null; then
-              echo "✅ Floatboat CN installer URLs synced for ${VERSION}"
-              exit 0
-            fi
-            if [ "$attempt" -lt 5 ]; then sleep "$((attempt * 3))"; fi
-          done
-          echo "::error::Floatboat website did not return the new CN installer URLs"
-          jq '{code, message, data}' /tmp/cn-installer-urls-current.json || true
-          exit 1
-
       - name: Sync DeepSeek Agent website installer URLs
         if: inputs.is_rc == false && inputs.build_profile == 'release' && needs.prepare.outputs.is_test != 'true' && needs.prepare.outputs.package_set != 'launcher' && needs.prepare.outputs.desktop_variant != 'floatboat' && needs.prepare.outputs.desktop_variant != 'floatboat-cn'
         shell: bash
@@ -4304,6 +4250,70 @@ jobs:
           jq '{code, message, data}' /tmp/deepseek-installer-urls-current.json || true
           exit 1
 
+      - name: Sync Floatboat CN website installer URLs
+        if: inputs.is_rc == false && inputs.build_profile == 'release' && needs.prepare.outputs.is_test != 'true' && needs.prepare.outputs.package_set != 'launcher' && needs.prepare.outputs.cn_version != '' && (needs.prepare.outputs.desktop_variant == 'all' || needs.prepare.outputs.desktop_variant == 'floatboat-cn')
+        shell: bash
+        env:
+          # 国内包地址写在同一个官网后台；官网按访客 IP 决定给国内包还是全球包。
+          INSTALLER_URLS_API_TOKEN: ${{ secrets.INSTALLER_URLS_API_TOKEN }}
+          INSTALLER_URLS_API_BASE_URL: ${{ vars.INSTALLER_URLS_API_BASE_URL }}
+          INSTALLER_DOWNLOAD_BASE_URL: ${{ vars.INSTALLER_DOWNLOAD_BASE_URL }}
+          VERSION: ${{ needs.prepare.outputs.cn_version }}
+        run: |
+          set -euo pipefail
+          for name in INSTALLER_URLS_API_TOKEN INSTALLER_URLS_API_BASE_URL INSTALLER_DOWNLOAD_BASE_URL VERSION; do
+            if [ -z "${!name:-}" ]; then
+              echo "::error::${name} is required to sync Floatboat CN installer URLs"
+              exit 1
+            fi
+          done
+          api_url="${INSTALLER_URLS_API_BASE_URL%/}/api/ops/installer-urls"
+
+          windows_name="Floatboat-CN-Setup-${VERSION}-x64.exe"
+          mac_arm_name="Floatboat-CN-${VERSION}-arm64.dmg"
+          mac_x64_name="Floatboat-CN-${VERSION}-x64.dmg"
+          for name in "$windows_name" "$mac_arm_name" "$mac_x64_name"; do
+            if [ -z "$(find out/make -type f -name "$name" -print -quit)" ]; then
+              echo "::error::Missing Floatboat CN installer: ${name}"
+              exit 1
+            fi
+          done
+
+          base="${INSTALLER_DOWNLOAD_BASE_URL%/}/floatboat-cn"
+          payload=$(jq -n \
+            --arg windows "${base}/${windows_name}" \
+            --arg mac_arm "${base}/${mac_arm_name}" \
+            --arg mac_x64 "${base}/${mac_x64_name}" \
+            '{
+              DOWNLOAD_CN_WINDOWS_BASE_INSTALLER_URL: $windows,
+              DOWNLOAD_CN_MAC_ARM_INSTALLER_URL: $mac_arm,
+              DOWNLOAD_CN_MAC_X86_INSTALLER_URL: $mac_x64
+            }')
+          curl --fail-with-body --silent --show-error --max-time 30 --retry 3 -X PATCH "$api_url" \
+            -H "Authorization: Bearer ${INSTALLER_URLS_API_TOKEN}" \
+            -H "Content-Type: application/json" \
+            -d "$payload" \
+            -o /tmp/cn-installer-urls-update.json
+          jq -e '.code == 0' /tmp/cn-installer-urls-update.json >/dev/null
+
+          # 接口同时返回全球包和 UOS 地址，这里只核对本步骤写入的三项；缓存旧值和偶发失败都重试。
+          for attempt in 1 2 3 4 5; do
+            if curl --fail-with-body --silent --show-error --max-time 30 \
+              "${api_url}?verify_version=${VERSION}&verify_attempt=${attempt}&verify_nonce=${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" \
+              -H "Authorization: Bearer ${INSTALLER_URLS_API_TOKEN}" \
+              -H "Cache-Control: no-cache, no-store" \
+              -o /tmp/cn-installer-urls-current.json \
+              && jq -e --argjson expected "$payload" '.code == 0 and (.data as $data | $expected | to_entries | all(.value == $data[.key]))' \
+              /tmp/cn-installer-urls-current.json >/dev/null; then
+              echo "✅ Floatboat CN installer URLs synced for ${VERSION}"
+              exit 0
+            fi
+            if [ "$attempt" -lt 5 ]; then sleep "$((attempt * 3))"; fi
+          done
+          echo "::error::Floatboat website did not return the new CN installer URLs"
+          jq '{code, message, data}' /tmp/cn-installer-urls-current.json || true
+          exit 1
+
   # ===========================================
   # Release Summary & Feishu Notification
   # ===========================================
@@ -4334,7 +4344,7 @@ jobs:
           if [ "${{ needs.prepare.outputs.desktop_variant }}" = "all" ]; then
           echo "   Floatboat:    ${{ needs.prepare.outputs.floatboat_version }}"
           fi
-          if [ "${{ needs.prepare.outputs.desktop_variant }}" = "all" ] || [ "${{ needs.prepare.outputs.desktop_variant }}" = "floatboat-cn" ]; then
+          if [ -n "${{ needs.prepare.outputs.cn_version }}" ] && { [ "${{ needs.prepare.outputs.desktop_variant }}" = "all" ] || [ "${{ needs.prepare.outputs.desktop_variant }}" = "floatboat-cn" ]; }; then
           echo "   Floatboat CN: ${{ needs.prepare.outputs.cn_version }}"
           fi
           if [ "${{ needs.prepare.outputs.desktop_variant }}" != "floatboat-cn" ]; then
@@ -4356,7 +4366,7 @@ jobs:
           else
           echo "🛡️  Floatboat:     packages, feed, and website URLs untouched"
           fi
-          if [ "${{ needs.prepare.outputs.desktop_variant }}" = "all" ] || [ "${{ needs.prepare.outputs.desktop_variant }}" = "floatboat-cn" ]; then
+          if [ -n "${{ needs.prepare.outputs.cn_version }}" ] && { [ "${{ needs.prepare.outputs.desktop_variant }}" = "all" ] || [ "${{ needs.prepare.outputs.desktop_variant }}" = "floatboat-cn" ]; }; then
           echo "🇨🇳 CN feed:       release.aoe.chat/floatboat-cn (website CN URLs synced)"
           fi
           if [ "${{ needs.prepare.outputs.desktop_variant }}" != "floatboat-cn" ]; then
@@ -4432,7 +4442,7 @@ jobs:
               links = [f"- {name}: {artifact_url(name)}" for name in names if artifact_url(name)]
               return "\n".join(links) if links else "_本次构建未发布到 CDN。_"
           has_floatboat = desktop_variant in ("all", "floatboat")
-          has_cn = desktop_variant in ("all", "floatboat-cn")
+          has_cn = bool(cn_version) and desktop_variant in ("all", "floatboat-cn")
           has_deepseek = desktop_variant in ("all", "deepseek-agent")
           generic_linux_requested = linux_platform_requested and has_floatboat and linux_package in ("deb", "deb-and-uos")
           uos_linux_requested = linux_platform_requested and has_floatboat and linux_package in ("uos-floatboat", "deb-and-uos")

@@ -435,6 +435,19 @@ test('国内包单独发布只写 floatboat-cn 前缀，不改动 Floatboat 与 
   assert.match(calls, /create-invalidation[^\n]*\/floatboat-cn\/\*/);
 });
 
+test('源码没有国内包时 all 照常发布其余 feed，不碰国内包前缀', (context) => {
+  const fixture = createFixture();
+  context.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));
+
+  const result = runPublish(fixture, 'all', { CN_VERSION: '' });
+
+  assert.equal(result.status, 0, `${result.stdout}\n${result.stderr}`);
+  const published = fs.readdirSync(path.join(fixture.s3Root, 'aoe-desktop-releases'));
+  assert.ok(published.includes('latest.yml') && published.includes('deepseek-agent'));
+  assert.equal(published.includes('floatboat-cn'), false);
+  assert.doesNotMatch(fs.readFileSync(fixture.callLog, 'utf8'), /floatboat-cn/);
+});
+
 test('CloudFront waiter 无权限时回退到 CDN 内容校验并保持发布成功', (context) => {
   const fixture = createFixture();
   context.after(() => fs.rmSync(fixture.root, { recursive: true, force: true }));

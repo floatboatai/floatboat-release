@@ -224,7 +224,7 @@ test('国内包正式单独发布只接受完整 macOS + Windows，并使用独�
   assert.equal(condition(readStep('upload', 'Sync DeepSeek Agent website installer URLs'), ctx), false);
 });
 
-test('源码不支持国内包时，只有要发布国内包的范围会在构建前失败', () => {
+test('源码不支持国内包时，单发国内包在构建前失败，all 跳过国内包继续发布', () => {
   const step = readStep('prepare', 'Resolve Desktop variant versions');
   const source = (supportsCn) => `
     const suffix = { floatboat: '', 'deepseek-agent': '-deepseek'${supportsCn ? ", 'floatboat-cn': '-cn'" : ''} };
@@ -235,16 +235,35 @@ test('源码不支持国内包时，只有要发布国内包的范围会在构�
       if (!(id in suffix)) throw new Error('unknown variant');
       return value + suffix[id];
     };`;
+  const scoped = (variant) => {
+    const ctx = context({ version: '0.6.7', desktop_variant: variant });
+    const variants = variant === 'all' ? ['floatboat', 'floatboat-cn', 'deepseek-agent'] : [variant];
+    ctx.steps.release_scope.outputs.desktop_matrix = JSON.stringify({ include: variants.map((id) => ({ variant: id })) });
+    return ctx;
+  };
+  const builtVariants = ({ outputs }) => JSON.parse(outputs.match(/^desktop_matrix=(.+)$/m)[1]).include.map(({ variant }) => variant);
   const run = (variant, supportsCn) => runStep(
-    step, context({ version: '0.6.7', desktop_variant: variant }),
+    step, scoped(variant),
     { 'scripts/packaging/releaseVariant.cjs': source(supportsCn) },
   );
   for (const variant of ['all', 'floatboat-cn']) {
     assert.match(run(variant, true).outputs, /^cn_version=0\.6\.7-cn$/m);
-    const unsupported = run(variant, false);
-    assert.notEqual(unsupported.status, 0, variant);
-    assert.match(unsupported.log, /不支持国内包/);
   }
+  assert.deepEqual(builtVariants(run('all', true)), ['floatboat', 'floatboat-cn', 'deepseek-agent']);
+  const cnOnly = run('floatboat-cn', false);
+  assert.notEqual(cnOnly.status, 0);
+  assert.match(cnOnly.log, /不支持国内包/);
+
+  const skipped = run('all', false);
+  assert.equal(skipped.status, 0, skipped.log);
+  assert.match(skipped.outputs, /^cn_version=$/m);
+  assert.match(skipped.log, /::warning::.*跳过/);
+  assert.deepEqual(builtVariants(skipped), ['floatboat', 'deepseek-agent']);
+  const ctx = context({ version: '0.6.7', desktop_variant: 'all' });
+  Object.assign(ctx.needs.prepare.outputs, { is_test: 'false', cn_version: '' });
+  assert.equal(condition(readStep('upload', 'Sync Floatboat CN website installer URLs'), ctx), false);
+  assert.equal(condition(readStep('upload', 'Sync Floatboat website installer URLs'), ctx), true);
+  assert.equal(condition(readStep('upload', 'Sync DeepSeek Agent website installer URLs'), ctx), true);
   for (const variant of ['floatboat', 'deepseek-agent']) {
     const result = run(variant, false);
     assert.equal(result.status, 0, result.log);

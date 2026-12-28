@@ -23,11 +23,16 @@ const sites = [
     label: 'Floatboat CN', base: 'Floatboat-CN', folder: 'floatboat-cn', version: '1.2.4-cn', prefix: 'DOWNLOAD_CN',
     api: 'https://website.example.invalid/api/ops/installer-urls', temporary: '/tmp/cn-installer-urls-', output: 'cn_version',
     environment: { INSTALLER_URLS_API_BASE_URL: 'https://website.example.invalid/' },
-    condition: `${formal} && (needs.prepare.outputs.desktop_variant == 'all' || needs.prepare.outputs.desktop_variant == 'floatboat-cn')`,
+    condition: `${formal} && needs.prepare.outputs.cn_version != '' && (needs.prepare.outputs.desktop_variant == 'all' || needs.prepare.outputs.desktop_variant == 'floatboat-cn')`,
     // 官网接口会同时返回全球包地址，国内包同步不得改写或误判它们。
     extraData: { DOWNLOAD_WINDOWS_BASE_INSTALLER_URL: 'https://downloads.example.invalid/Floatboat-Setup-1.2.4-x64.exe' },
   },
 ];
+
+test('国内包官网同步排在最后，失败时不会跳过其他变体的同步', () => {
+  const position = (label) => workflow.indexOf(`- name: Sync ${label} website installer URLs\n`);
+  assert.ok(position('Floatboat') < position('Floatboat CN') && position('DeepSeek Agent') < position('Floatboat CN'));
+});
 
 for (const site of sites) {
   const marker = `      - name: Sync ${site.label} website installer URLs\n`;
