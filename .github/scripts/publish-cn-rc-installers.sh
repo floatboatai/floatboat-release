@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# ABOUTME: 发布国内包 RC 安装包供手动下载；不写更新 feed、channel.yml 或官网地址。
+# ABOUTME: 发布国内包 RC 安装包；CN_RC_LIVE=true 时传到正式目录并包含 macOS x64。不写更新 feed、channel.yml 或官网地址。
 set -euo pipefail
 
 fail() { echo "::error::$*" >&2; exit 1; }
 [[ "${CN_VERSION:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+-cn-rc\.[0-9]+$ ]] || fail "CN_VERSION must be X.Y.Z-cn-rc.N: ${CN_VERSION:-}"
 case "${LINUX_DEB_ENABLED:-}" in true | false) ;; *) fail 'LINUX_DEB_ENABLED must be true or false' ;; esac
+case "${CN_RC_LIVE:=false}" in true | false) ;; *) fail 'CN_RC_LIVE must be true or false' ;; esac
 
 ARTIFACT_DIR="${ARTIFACT_DIR:-${GITHUB_WORKSPACE:-$(pwd)}/out/make}"
 RELEASE_BUCKET="${RELEASE_BUCKET:-aoe-desktop-releases}"
@@ -14,6 +15,10 @@ PREFIX='internal/rc/floatboat-cn'
 CACHE_CONTROL='public,max-age=31536000,immutable'
 
 names=("Floatboat-CN-${CN_VERSION}-arm64.dmg" "Floatboat-CN-Setup-${CN_VERSION}-x64.exe")
+if [ "$CN_RC_LIVE" = true ]; then
+  PREFIX='floatboat-cn'
+  names+=("Floatboat-CN-${CN_VERSION}-x64.dmg")
+fi
 if [ "$LINUX_DEB_ENABLED" = true ]; then
   names+=("Floatboat-CN-${CN_VERSION}-amd64.deb" "Floatboat-CN-${CN_VERSION}-arm64.deb")
 fi
@@ -92,7 +97,7 @@ for index in "${!names[@]}"; do
 done
 
 {
-  printf '\n### Floatboat CN RC（仅手动下载）\n\n'
+  printf '\n### Floatboat CN RC\n\n'
   for index in "${!names[@]}"; do
     printf -- '- [%s](%s) — SHA-256: `%s`\n' "${names[$index]}" "$RELEASE_BASE_URL${paths[$index]}" "${hashes[$index]}"
   done

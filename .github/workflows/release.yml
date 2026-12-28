@@ -103,6 +103,11 @@ on:
         required: false
         default: false
         type: boolean
+      cn_rc_live:
+        description: "国内包 RC 临时上线：同时构建 macOS x64，发布到 floatboat-cn/，并写入官网国内下载地址（仅 floatboat-cn + is_rc=true）"
+        required: false
+        default: false
+        type: boolean
       upload_uos_store:
         description: "Prepare verified UOS downloads for upload and review submission from Workbench"
         required: false
@@ -172,8 +177,18 @@ jobs:
           INPUT_PACKAGE_SET: ${{ inputs.package_set }}
           INPUT_NOTIFY_ONLY: ${{ inputs.notify_only }}
           INPUT_FORCE_UPDATE: ${{ inputs.force_update }}
+          INPUT_CN_RC_LIVE: ${{ inputs.cn_rc_live == true }}
         run: |
           set -euo pipefail
+
+          # 临时上线会改官网国内下载地址，只接受明确指定的国内包 RC。
+          if [ "${INPUT_CN_RC_LIVE:-false}" = "true" ]; then
+            if [ "$INPUT_DESKTOP_VARIANT" != "floatboat-cn" ] || [ "$INPUT_IS_RC" != "true" ] || [ "$INPUT_NOTIFY_ONLY" != "false" ]; then
+              echo "::error::cn_rc_live requires desktop_variant=floatboat-cn, is_rc=true and notify_only=false"
+              exit 1
+            fi
+            echo "::notice::cn_rc_live: this RC will be served to mainland China visitors on the website"
+          fi
 
           # 强制更新只用于正式 stable app 发布：minVersion 写进根 feed 与 DeepSeek feed，RC/test/launcher 不接受。
           if [ "${INPUT_FORCE_UPDATE:-false}" = "true" ]; then
@@ -1182,7 +1197,7 @@ jobs:
     needs: prepare
     # RC and test builds skip desktop macOS x64; official releases still build it on a native Intel runner.
     runs-on: macos-26-intel
-    if: inputs.notify_only == false && inputs.is_rc == false && needs.prepare.outputs.is_test != 'true' && needs.prepare.outputs.package_set != 'launcher' && contains(inputs.platforms, 'macos')
+    if: inputs.notify_only == false && (inputs.is_rc == false || inputs.cn_rc_live == true) && needs.prepare.outputs.is_test != 'true' && needs.prepare.outputs.package_set != 'launcher' && contains(inputs.platforms, 'macos')
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.prepare.outputs.desktop_matrix) }}
@@ -3347,7 +3362,7 @@ jobs:
           contains(inputs.platforms, 'macos') &&
           contains(inputs.platforms, 'windows') &&
           needs.build-macos-arm64.result == 'success' &&
-          (inputs.is_rc == true || needs.build-macos-x64.result == 'success') &&
+          ((inputs.is_rc == true && inputs.cn_rc_live != true) || needs.build-macos-x64.result == 'success') &&
           needs.build-windows.result == 'success' &&
           (!contains(inputs.platforms, 'linux') || (
             (needs.prepare.outputs.linux_package == 'uos-floatboat' || needs.build-linux.result == 'success') &&
@@ -3481,7 +3496,7 @@ jobs:
           WINDOWS_REQUESTED: ${{ contains(inputs.platforms, 'windows') }}
           LINUX_REQUESTED: ${{ contains(inputs.platforms, 'linux') && (needs.prepare.outputs.linux_package == 'deb' || needs.prepare.outputs.linux_package == 'deb-and-uos') }}
           UOS_REQUESTED: ${{ contains(inputs.platforms, 'linux') && (needs.prepare.outputs.linux_package == 'uos-floatboat' || needs.prepare.outputs.linux_package == 'deb-and-uos') }}
-          INCLUDE_MACOS_X64: ${{ inputs.is_rc == false && needs.prepare.outputs.is_test != 'true' }}
+          INCLUDE_MACOS_X64: ${{ (inputs.is_rc == false || inputs.cn_rc_live == true) && needs.prepare.outputs.is_test != 'true' }}
           IS_TEST: ${{ needs.prepare.outputs.is_test }}
         run: |
           set -euo pipefail
@@ -4081,6 +4096,7 @@ jobs:
         run: bash release-tooling/.github/scripts/publish-internal-updater.sh
 
       # 国内包客户端只自动更新到 stable，因此 RC 只上传安装包，不写 feed 或 channel.yml。
+      # cn_rc_live 时改传正式目录 floatboat-cn/，随后由官网同步步骤写入下载地址。
       - name: Configure AWS credentials for Floatboat CN RC installers
         if: needs.prepare.outputs.is_test != 'true' && inputs.is_rc == true && inputs.build_profile == 'release' && needs.prepare.outputs.package_set != 'launcher' && needs.prepare.outputs.desktop_variant == 'floatboat-cn' && contains(inputs.platforms, 'macos') && contains(inputs.platforms, 'windows')
         uses: aws-actions/configure-aws-credentials@v4
@@ -4095,6 +4111,7 @@ jobs:
         env:
           CN_VERSION: ${{ needs.prepare.outputs.cn_version }}
           LINUX_DEB_ENABLED: ${{ contains(inputs.platforms, 'linux') && needs.prepare.outputs.linux_package == 'deb' }}
+          CN_RC_LIVE: ${{ inputs.cn_rc_live == true }}
         run: bash release-tooling/.github/scripts/publish-cn-rc-installers.sh
 
       # ===========================================
@@ -4318,7 +4335,7 @@ jobs:
           exit 1
 
       - name: Sync Floatboat CN website installer URLs
-        if: inputs.is_rc == false && inputs.build_profile == 'release' && needs.prepare.outputs.is_test != 'true' && needs.prepare.outputs.package_set != 'launcher' && needs.prepare.outputs.cn_version != '' && (needs.prepare.outputs.desktop_variant == 'all' || needs.prepare.outputs.desktop_variant == 'floatboat-cn')
+        if: (inputs.is_rc == false || inputs.cn_rc_live == true) && inputs.build_profile == 'release' && needs.prepare.outputs.is_test != 'true' && needs.prepare.outputs.package_set != 'launcher' && needs.prepare.outputs.cn_version != '' && (needs.prepare.outputs.desktop_variant == 'all' || needs.prepare.outputs.desktop_variant == 'floatboat-cn')
         shell: bash
         env:
           # 国内包地址写在同一个官网后台；官网按访客 IP 决定给国内包还是全球包。
@@ -4478,6 +4495,7 @@ jobs:
           package_set = "${{ needs.prepare.outputs.package_set }}"
           linux_package = "${{ needs.prepare.outputs.linux_package }}"
           is_rc = "${{ inputs.is_rc }}" == "true"
+          cn_rc_live = "${{ inputs.cn_rc_live }}" == "true"
           prev_tag = "${{ needs.prepare.outputs.prev_tag }}"
 
           macos_arm64 = "${{ needs.build-macos-arm64.result }}" or "skipped"
@@ -4513,7 +4531,7 @@ jobs:
           def artifact_url(name):
               if not release_base_url:
                   return None
-              base_url = release_base_url
+              base_url = "https://release.aoe.chat" if cn_rc_live else release_base_url
               if name.startswith("Floatboat-DeepSeek-Agent-"):
                   base_url = f"{base_url}/deepseek-agent"
               elif name.startswith("Floatboat-CN-"):
@@ -4545,8 +4563,9 @@ jobs:
                   f"Floatboat-CN-Setup-{cn_version}-x64.exe",
               ])
               # 国内包 RC 不自动更新，updater ZIP 只留在 Actions 制品里。
-              if not is_rc:
+              if not is_rc or cn_rc_live:
                   main_installer_names.append(f"Floatboat-CN-{cn_version}-x64.dmg")
+              if not is_rc:
                   updater_zip_names.extend([
                       f"Floatboat-CN-{cn_version}-arm64.zip",
                       f"Floatboat-CN-{cn_version}-x64.zip",
@@ -4608,7 +4627,13 @@ jobs:
           deepseek_version_line = f"DeepSeek Agent 版本：{deepseek_version}" if has_deepseek else "DeepSeek Agent：未构建、未发布、未更新 feed"
           deepseek_feed_note = "DeepSeek Agent RC/test 只提供手动下载，不写入自动更新 feed。" if has_deepseek and (is_rc or build_profile != "release") else ""
 
-          cn_feed_note = "国内包 RC 只提供手动下载，不写入自动更新 feed，也不修改官网下载地址。" if has_cn and is_rc else ""
+          cn_feed_note = ""
+          if has_cn and is_rc:
+              cn_feed_note = (
+                  "国内包 RC 临时上线：官网国内下载地址指向本版本，不写入自动更新 feed。"
+                  if cn_rc_live
+                  else "国内包 RC 只提供手动下载，不写入自动更新 feed，也不修改官网下载地址。"
+              )
 
           header = f"""{emoji} AOE Desktop {release_type} v{version}
 

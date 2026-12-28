@@ -277,7 +277,7 @@ test('国内包 RC 只发 macOS arm64、Windows 和通用 Linux，不写 feed、
     assert.equal(condition(publish, ctx), true);
     assert.equal(condition(readStep('upload', 'Configure AWS credentials for Floatboat CN RC installers'), ctx), true);
     assert.deepEqual(stepEnvironment(publish, ctx), {
-      CN_VERSION: '0.6.7-cn-rc.1', LINUX_DEB_ENABLED: String(selected.includes('linux')),
+      CN_VERSION: '0.6.7-cn-rc.1', LINUX_DEB_ENABLED: String(selected.includes('linux')), CN_RC_LIVE: 'false',
     });
     for (const name of ['Publish and verify internal RC updater', 'Publish and verify stable updater feeds',
       'Sync Floatboat website installer URLs', 'Sync DeepSeek Agent website installer URLs', 'Sync Floatboat CN website installer URLs']) {
@@ -303,6 +303,43 @@ test('国内包 RC 只发 macOS arm64、Windows 和通用 Linux，不写 feed、
     ctx.needs.prepare.outputs.is_test = 'false';
     assert.equal(condition(readStep('upload', 'Publish and verify Floatboat CN RC installers'), ctx), false);
   }
+});
+
+test('国内包 RC 临时上线必须显式开启，要求 macOS x64 并同步官网，仍不写 feed', () => {
+  const scope = readStep('prepare', 'Resolve release scope');
+  const base = { version: '0.6.7-rc.1', desktop_variant: 'floatboat-cn', is_rc: true, linux_package: 'deb', cn_rc_live: true };
+  assert.equal(runStep(scope, context(base)).status, 0);
+  for (const overrides of [
+    { is_rc: false, version: '0.6.7' }, { is_rc: false, version: '0.6.7-test.1' }, { desktop_variant: 'floatboat', linux_package: 'auto' },
+    { notify_only: true },
+  ]) {
+    const result = runStep(scope, context({ ...base, ...overrides }));
+    assert.notEqual(result.status, 0, JSON.stringify(overrides));
+    assert.match(result.log, /cn_rc_live requires/);
+  }
+
+  const ctx = context(base);
+  Object.assign(ctx.needs.prepare.outputs, { is_test: 'false', cn_version: '0.6.7-cn-rc.1' });
+  assert.equal(condition(readJob('build-macos-x64'), ctx), true);
+  assert.equal(condition(readJob('upload'), ctx), true);
+  const publish = readStep('upload', 'Publish and verify Floatboat CN RC installers');
+  assert.equal(condition(publish, ctx), true);
+  assert.equal(stepEnvironment(publish, ctx).CN_RC_LIVE, 'true');
+  assert.equal(condition(readStep('upload', 'Sync Floatboat CN website installer URLs'), ctx), true);
+  assert.ok(workflow.indexOf('- name: Publish and verify Floatboat CN RC installers') < workflow.indexOf('- name: Sync Floatboat CN website installer URLs'));
+  for (const name of ['Publish and verify internal RC updater', 'Publish and verify stable updater feeds',
+    'Sync Floatboat website installer URLs', 'Sync DeepSeek Agent website installer URLs']) {
+    assert.equal(condition(readStep('upload', name), ctx), false, name);
+  }
+  const verify = readStep('upload', 'Verify required artifacts');
+  const files = Object.fromEntries(Object.keys(expectedFiles('macos,windows,linux', 'deb', '0.6.7-cn-rc.1', ['arm64', 'x64']))
+    .map((file) => [file.replace('Floatboat-', 'Floatboat-CN-'), '']));
+  const verified = runStep(verify, ctx, files);
+  assert.equal(verified.status, 0, verified.log);
+  delete files['out/make/Floatboat-CN-0.6.7-cn-rc.1-x64.dmg'];
+  assert.notEqual(runStep(verify, ctx, files).status, 0);
+  ctx.needs['build-macos-x64'].result = 'failure';
+  assert.equal(condition(readJob('upload'), ctx), false);
 });
 
 test('国内包 RC 更新日志用源码提交作终点，优先对比国内包正式版', () => {
