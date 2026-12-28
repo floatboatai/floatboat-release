@@ -155,6 +155,20 @@ UOS 包版本遵循四段规则：稳定来源 `X.Y.Z` 生成 `X.Y.Z.0`，RC 来
 
 `.github/scripts/uos-store-publisher.cjs` 等既有上传脚本保留作兼容与协议测试，`release.yml` 不再执行这些脚本。独立登录诊断沿用固定版本的 `.github/scripts/uos-browser-runtime`，在注入凭证前安装依赖和 Chromium；离线浏览器回归通过 `UOS_BROWSER_OFFLINE_TEST=true` 运行 `uniontech-browser-authenticator.integration.test.cjs`，只使用假页面和假凭证，不访问真实统信账号。
 
+## 中国大陆的海外版下载限制
+
+`cloudfront/china-installer-gate.js` 是给 `release.aoe.chat` 用的 CloudFront Function。启用后，中国大陆 IP 不能新下载海外版安装包，浏览器会跳到官网下载页。已安装的海外版仍能更新，国内包（`floatboat-cn/`）、`deepseek-agent/`、`uos/` 和 `internal/` 不受影响。
+
+合入仓库不会让它生效，需要有 CloudFront 权限的人手动启用：
+
+1. 先确认国内包已正式发布、官网已给大陆访客提供国内包。提前启用会让大陆用户两个版本都下不到。
+2. 新建 CloudFront Function，运行时选 `cloudfront-js-2.0`，贴入该文件并发布。
+3. 在 Origin request policy 里加上 `CloudFront-Viewer-Country`，函数才能读到国家。不要加进 Cache policy，否则缓存会按国家拆开。没有这个头时函数一律放行。
+4. 把函数关联到默认行为的 Viewer request。
+5. 用大陆网络验证：浏览器打开海外版安装包会跳到官网，已安装的海外版能更新，国内包能下载。再用海外网络确认下载不变。
+
+撤销时取消函数关联即可，不用动文件。大陆用户手里的旧引导安装器启用后会下载失败，需要改用官网的国内包。
+
 ## 引导安装器与聚合站渠道包
 
 `bootstrap-installers.yml`（手动触发）构建 Windows、mac 的引导安装器，并按渠道码批量生成聚合站渠道包。引导安装器运行时从 CDN 拉最新客户端，本身很少变动，所以不随客户端发版跑；只有 `floatboat-installer/` 改动后或新增渠道时才需要触发。
