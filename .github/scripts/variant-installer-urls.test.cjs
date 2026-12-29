@@ -23,7 +23,7 @@ const sites = [
     label: 'Floatboat CN', base: 'Floatboat-CN', folder: 'floatboat-cn', version: '1.2.4-cn', prefix: 'DOWNLOAD_CN',
     api: 'https://website.example.invalid/api/ops/installer-urls', temporary: '/tmp/cn-installer-urls-', output: 'cn_version',
     environment: { INSTALLER_URLS_API_BASE_URL: 'https://website.example.invalid/' },
-    condition: `${formal} && needs.prepare.outputs.cn_version != '' && (needs.prepare.outputs.desktop_variant == 'all' || needs.prepare.outputs.desktop_variant == 'floatboat-cn')`,
+    condition: `${formal.replace('inputs.is_rc == false', '(inputs.is_rc == false || (inputs.cn_rc_live == true && inputs.cn_rc_sync_site == true))')} && needs.prepare.outputs.cn_version != '' && (needs.prepare.outputs.desktop_variant == 'all' || needs.prepare.outputs.desktop_variant == 'floatboat-cn')`,
     // 官网接口会同时返回全球包地址，国内包同步不得改写或误判它们。
     extraData: { DOWNLOAD_WINDOWS_BASE_INSTALLER_URL: 'https://downloads.example.invalid/Floatboat-Setup-1.2.4-x64.exe' },
   },
@@ -138,7 +138,7 @@ fs.writeFileSync(option('-o'), JSON.stringify({ code: Number(process.env.MOCK_CO
     assert.equal(missing.calls.length, 0);
   });
 
-  test(`${site.label}：只在正式发布且包含该变体时同步`, () => {
+  test(`${site.label}：只在正式发布（或国内包 RC 临时上线）且包含该变体时同步`, () => {
     assert.ok(step.includes(`        if: ${site.condition}\n`));
     assert.ok(step.includes(`VERSION: \${{ needs.prepare.outputs.${site.output} }}`));
   });
