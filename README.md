@@ -178,6 +178,8 @@ UOS 包版本遵循四段规则：稳定来源 `X.Y.Z` 生成 `X.Y.Z.0`，RC 来
 - `repo_ref`：aoe-desktop 的分支、tag 或 SHA。
 - `channels`：渠道码，逗号或空格分隔，须先登记在归因服务的 `distribution_channels` 表。留空只构建官网包。
 - Windows 在 Linux 上用 `makensis` 编译，渠道包由 `scripts/packaging/stamp-channel-installer.mjs` 在 exe 末尾追加渠道码，不重新编译。
+- Windows 渠道包写完渠道码后，在 Windows runner 上用和客户端 Setup 相同的锐成证书签名（每个渠道计 1 次签名费用），再校验签名、时间戳，并用安装器自己的脚本读回渠道码。签名后不要再改文件，否则签名失效。
+- Windows 官网包不签名：官网下载时会往 exe 末尾追加归因 token，签过名的文件再追加，签名就失效了。
 - mac 每个渠道单独构建、签名、公证（渠道码写进 `Info.plist`，改动会使签名失效），对外产物是签名、公证、钉章的 dmg，并校验签名、公证和渠道码。
 - 交给渠道的文件统一叫 `Floatboat-Installer.exe` / `Floatboat-Installer.dmg`（渠道码已写在包里），在 artifact 的 `deliver/<渠道码>/` 下。
 - `publish_channels=true` 时把渠道包上传到 `https://release.aoe.chat/installer/channels/<渠道码>/` 并刷新 CDN。官网安装器只作为 artifact 产出，不会自动替换线上文件。

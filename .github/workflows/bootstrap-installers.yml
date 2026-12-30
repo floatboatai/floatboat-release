@@ -1,4 +1,4 @@
-# ABOUTME: 构建 Floatboat 引导安装器（Windows NSIS、mac 签名公证），按渠道码批量生成聚合站渠道包，可选发布到 release.aoe.chat。
+# ABOUTME: 构建 Floatboat 引导安装器（Windows NSIS、mac 签名公证，Windows 渠道包签名），按渠道码批量生成聚合站渠道包，可选发布到 release.aoe.chat。
 # 引导安装器只负责从 CDN 拉最新客户端，本身很少变动，所以不随每次客户端发版跑，按需手动触发。
 name: Bootstrap Installers
 
@@ -133,19 +133,138 @@ jobs:
           for code in $(jq -r '.[]' <<<"$CHANNELS_JSON"); do
             tail_text=$(tail -c 128 "out/channels/Floatboat-Installer-${code}.exe" | tr -d '\000')
             [[ "$tail_text" == *"FLOATBOAT_CHANNEL_V1:${code}"* ]] || { echo "::error::渠道码未写入 ${code}"; exit 1; }
-            # 交给渠道的文件不带渠道码后缀：渠道码已写在包里，文件名对用户没有意义
-            mkdir -p "out/deliver/${code}"
-            cp "out/channels/Floatboat-Installer-${code}.exe" "out/deliver/${code}/Floatboat-Installer.exe"
           done
 
       - name: Checksums
         run: |
           set -euo pipefail
-          cd out && find . -name '*.exe' -print0 | sort -z | xargs -0 sha256sum | tee SHA256SUMS-windows.txt
+          cd out && sha256sum Floatboat-Installer.exe | tee SHA256SUMS-windows.txt
 
+      # 官网包不签名：官网下载时会往 exe 末尾追加归因 token，签过名的文件再追加内容，签名就失效了。
       - uses: actions/upload-artifact@v4
         with:
           name: bootstrap-installers-windows
+          path: |
+            out/Floatboat-Installer.exe
+            out/SHA256SUMS-windows.txt
+          if-no-files-found: error
+
+      # 名字不能以 bootstrap-installers- 开头：发布步骤按这个前缀收文件，未签名的渠道包不能混进去。
+      - name: Upload unsigned channel installers
+        if: needs.prepare.outputs.channels_json != '[]'
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows-channels
+          path: out/channels/
+          retention-days: 3
+          if-no-files-found: error
+
+  # 锐成签名工具只能在 Windows 上跑。必须先写渠道码再签名，签名后不能再改文件。
+  sign-windows-channels:
+    name: Sign Windows channel installers
+    needs: [prepare, build-windows]
+    if: needs.prepare.outputs.channels_json != '[]'
+    runs-on: windows-latest
+    steps:
+      - name: Checkout source repo
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ vars.SOURCE_REPO }}
+          ref: ${{ needs.prepare.outputs.source_sha }}
+          token: ${{ secrets.SOURCE_REPO_PAT }}
+          sparse-checkout: |
+            build/signing
+            floatboat-installer/win
+            scripts
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: unsigned-windows-channels
+          path: out/channels
+
+      - name: Sign channel installers
+        shell: bash
+        env:
+          CHANNELS_JSON: ${{ needs.prepare.outputs.channels_json }}
+          SIGNTOOL_ACCESS_KEY: ${{ secrets.ACCESS_KEY }}
+          SIGNTOOL_ACCESS_SECRET: ${{ secrets.ACCESS_SECRET }}
+          SIGNTOOL_CERT_CODE: ${{ secrets.CERT_CODE }}
+          # Git Bash 会把以 / 开头的环境变量当路径改写，密钥可能被改坏
+          MSYS2_ENV_CONV_EXCL: '*'
+        run: |
+          set -euo pipefail
+          # signWithRacent 缺凭据时只告警并跳过，这里必须直接失败
+          for name in SIGNTOOL_ACCESS_KEY SIGNTOOL_ACCESS_SECRET SIGNTOOL_CERT_CODE; do
+            [ -n "${!name}" ] || { echo "::error::缺少签名配置 $name"; exit 1; }
+          done
+          node <<'NODE'
+          const path = require('node:path');
+          const { signFileWithRacent } = require(path.resolve('scripts/signWithRacent.cjs'));
+          for (const code of JSON.parse(process.env.CHANNELS_JSON)) {
+            signFileWithRacent({
+              projectDir: process.cwd(),
+              filePath: path.resolve('out/channels', `Floatboat-Installer-${code}.exe`),
+            });
+          }
+          NODE
+
+      - name: Verify signature and channel code
+        shell: pwsh
+        env:
+          CHANNELS_JSON: ${{ needs.prepare.outputs.channels_json }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($code in @($env:CHANNELS_JSON | ConvertFrom-Json)) {
+            $installer = (Resolve-Path "out/channels/Floatboat-Installer-$code.exe").Path
+            $signature = Get-AuthenticodeSignature $installer
+            if ($signature.Status -ne 'Valid') {
+              Write-Error "${code}: 签名无效（$($signature.Status)，$($signature.StatusMessage)）"
+              exit 1
+            }
+            if (-not $signature.TimeStamperCertificate) {
+              Write-Error "${code}: 签名没有时间戳，证书到期后会失效"
+              exit 1
+            }
+            # 发布者要和客户端 Setup 一致，防止证书配置换成别的主体后照样发出去
+            $publisher = $signature.SignerCertificate.GetNameInfo('SimpleName', $false)
+            if ($publisher -cne 'AOE Tech Labs Limited') {
+              Write-Error "${code}: 签名发布者是 '$publisher'，期望 'AOE Tech Labs Limited'"
+              exit 1
+            }
+            # 用安装器自己的脚本、用户机器上的 Windows PowerShell 读渠道码，确认签名后仍读得到。
+            # 不传事件地址，脚本就不会请求归因服务，不会产生假的安装记录。
+            $contextDir = Join-Path $env:RUNNER_TEMP "channel-$code"
+            powershell.exe -NoProfile -ExecutionPolicy Bypass -File floatboat-installer/win/extract-installer-token.ps1 $installer (Join-Path $contextDir 'install-context.json')
+            $channelFile = Join-Path $contextDir 'distribution-channel.json'
+            if (-not (Test-Path $channelFile)) {
+              Write-Error "${code}: 签名后读不到渠道码"
+              exit 1
+            }
+            $got = (Get-Content -Raw $channelFile | ConvertFrom-Json).distribution_channel
+            if ($got -cne $code) {
+              Write-Error "签名后渠道码是 '$got'，期望 '$code'"
+              exit 1
+            }
+            Write-Host "${code}: $($signature.SignerCertificate.Subject)"
+          }
+
+      - name: Collect deliverables
+        shell: bash
+        env:
+          CHANNELS_JSON: ${{ needs.prepare.outputs.channels_json }}
+        run: |
+          set -euo pipefail
+          # Windows 版 jq 输出 CRLF，去掉 \r 免得混进路径
+          for code in $(jq -r '.[]' <<<"$CHANNELS_JSON" | tr -d '\r'); do
+            # 交给渠道的文件不带渠道码后缀：渠道码已写在包里，文件名对用户没有意义
+            mkdir -p "out/deliver/${code}"
+            cp "out/channels/Floatboat-Installer-${code}.exe" "out/deliver/${code}/Floatboat-Installer.exe"
+          done
+          cd out && find . -name '*.exe' -print0 | sort -z | xargs -0 sha256sum | tee SHA256SUMS-windows-channels.txt
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bootstrap-installers-windows-channels
           path: out/
           if-no-files-found: error
 
@@ -243,11 +362,12 @@ jobs:
 
   publish-channels:
     name: Publish channel installers
-    needs: [prepare, build-windows, build-macos]
+    needs: [prepare, build-windows, sign-windows-channels, build-macos]
     if: >-
       always() && inputs.publish_channels && needs.prepare.outputs.channels_json != '[]'
       && needs.prepare.result == 'success'
       && (needs.build-windows.result == 'success' || needs.build-windows.result == 'skipped')
+      && (needs.sign-windows-channels.result == 'success' || needs.sign-windows-channels.result == 'skipped')
       && (needs.build-macos.result == 'success' || needs.build-macos.result == 'skipped')
     runs-on: ubuntu-latest
     env:
